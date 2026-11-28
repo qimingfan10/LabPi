@@ -10,7 +10,13 @@ describe("progress graph", () => {
 		const dir = mkdtempSync(join(tmpdir(), "pi-lab-progress-"));
 		const reg = new LabRegistry({ dbPath: join(dir, "lab.db"), runsRoot: join(dir, "runs") });
 		reg.createLine("rag");
-		const h1 = reg.addHypothesis({ statement: "s1", prediction: "p1", discriminator: "d1", provenance: "human", lineId: "rag" });
+		const h1 = reg.addHypothesis({
+			statement: "s1",
+			prediction: "p1",
+			discriminator: "d1",
+			provenance: "human",
+			lineId: "rag",
+		});
 		reg.updateHypothesis(h1.id, { status: "queued" });
 		const run1 = reg.registerRun({ lineId: "rag", hypothesisId: h1.id });
 		reg.updateRun(run1.run_key, { status: "completed" });

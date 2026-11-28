@@ -2,7 +2,14 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, test } from "vitest";
-import { adjudicate, blockingOutstanding, expireCouncil, isStalled, outstandingIssues, renderTranscript } from "../src/council.ts";
+import {
+	adjudicate,
+	blockingOutstanding,
+	expireCouncil,
+	isStalled,
+	outstandingIssues,
+	renderTranscript,
+} from "../src/council.ts";
 import { LabRegistry } from "../src/store.ts";
 
 function freshRegistry(): { reg: LabRegistry; dir: string } {
@@ -35,7 +42,13 @@ describe("council ledger", () => {
 			content: "pass_rate 从 0.42 升到 0.48",
 		});
 		expect(msgId).toBeGreaterThan(0);
-		reg.addCouncilMessage({ councilId: c.id, round: 1, role: "auditor", content: "held-out 上呢？", refs: "runs/rag-001" });
+		reg.addCouncilMessage({
+			councilId: c.id,
+			round: 1,
+			role: "auditor",
+			content: "held-out 上呢？",
+			refs: "runs/rag-001",
+		});
 		reg.bumpCouncilRound(c.id);
 		reg.addCouncilMessage({ councilId: c.id, round: 2, role: "executor", content: "held-out 同向 +0.05" });
 
@@ -97,7 +110,7 @@ describe("council ledger", () => {
 		reg.bumpCouncilRound(c.id);
 		reg.addCouncilMessage({ councilId: c.id, round: 1, role: "executor", content: "结论陈述" });
 		reg.addCouncilMessage({ councilId: c.id, round: 1, role: "auditor", content: "基线配置一致吗？" });
-		let issues = outstandingIssues(reg, c.id);
+		const issues = outstandingIssues(reg, c.id);
 		expect(issues).toHaveLength(1);
 		expect(issues[0].round).toBe(1);
 		expect(issues[0].text).toBe("基线配置一致吗？");
@@ -173,9 +186,21 @@ describe("council ledger", () => {
 		reg.createLine("block");
 		const c = reg.openCouncil({ lineId: "block", topic: "阻塞级门禁" });
 		reg.bumpCouncilRound(c.id);
-		reg.addCouncilMessage({ councilId: c.id, round: 1, role: "auditor", content: "建议补充噪声报告", severity: "advisory" });
+		reg.addCouncilMessage({
+			councilId: c.id,
+			round: 1,
+			role: "auditor",
+			content: "建议补充噪声报告",
+			severity: "advisory",
+		});
 		reg.addCouncilMessage({ councilId: c.id, round: 1, role: "executor", content: "噪声 sd=0.01", severity: "note" });
-		const blockingId = reg.addCouncilMessage({ councilId: c.id, round: 1, role: "auditor", content: "评测集混入了训练样本", severity: "blocking" });
+		const blockingId = reg.addCouncilMessage({
+			councilId: c.id,
+			round: 1,
+			role: "auditor",
+			content: "评测集混入了训练样本",
+			severity: "blocking",
+		});
 		// advisory 已被回应，blocking 仍未决
 		expect(outstandingIssues(reg, c.id)).toHaveLength(1);
 		expect(blockingOutstanding(reg, c.id)).toHaveLength(1);
@@ -184,7 +209,13 @@ describe("council ledger", () => {
 		expect(reg.getCouncil(c.id)?.status).toBe("open");
 
 		// 闩锁：执行者回应、审计员「解除登记」都会话内动作均不清除 blocking
-		reg.addCouncilMessage({ councilId: c.id, round: 1, role: "executor", content: "评测集与训练集 fingerprint 分离，见 snapshot", severity: "note" });
+		reg.addCouncilMessage({
+			councilId: c.id,
+			round: 1,
+			role: "executor",
+			content: "评测集与训练集 fingerprint 分离，见 snapshot",
+			severity: "note",
+		});
 		expect(blockingOutstanding(reg, c.id)).toHaveLength(1);
 		reg.addCouncilMessage({
 			councilId: c.id,
@@ -204,8 +235,20 @@ describe("council ledger", () => {
 		// 修复后的新场没有 blocking 质疑，approved 放行
 		const c2 = reg.openCouncil({ lineId: "block", topic: "修复后复审" });
 		reg.bumpCouncilRound(c2.id);
-		reg.addCouncilMessage({ councilId: c2.id, round: 1, role: "auditor", content: "已核对修复证据，无缺陷", severity: "note" });
-		reg.addCouncilMessage({ councilId: c2.id, round: 1, role: "executor", content: "修复说明已入账", severity: "note" });
+		reg.addCouncilMessage({
+			councilId: c2.id,
+			round: 1,
+			role: "auditor",
+			content: "已核对修复证据，无缺陷",
+			severity: "note",
+		});
+		reg.addCouncilMessage({
+			councilId: c2.id,
+			round: 1,
+			role: "executor",
+			content: "修复说明已入账",
+			severity: "note",
+		});
 		const approved = adjudicate(reg, c2.id, "approved", "新场质证通过，阻塞项不存在");
 		expect(approved.status).toBe("approved");
 		reg.close();
@@ -217,19 +260,30 @@ describe("council ledger", () => {
 		reg.createLine("sev");
 		const c = reg.openCouncil({ lineId: "sev", topic: "级别校验" });
 		expect(() =>
-			reg.addCouncilMessage({ councilId: c.id, round: 1, role: "auditor", content: "非法级别", severity: "critical" }),
+			reg.addCouncilMessage({
+				councilId: c.id,
+				round: 1,
+				role: "auditor",
+				content: "非法级别",
+				severity: "critical",
+			}),
 		).toThrow(/severity/);
 		reg.bumpCouncilRound(c.id);
-		reg.addCouncilMessage({ councilId: c.id, round: 1, role: "auditor", content: "泄漏缺陷", severity: "blocking", refs: "runs/x" });
+		reg.addCouncilMessage({
+			councilId: c.id,
+			round: 1,
+			role: "auditor",
+			content: "泄漏缺陷",
+			severity: "blocking",
+			refs: "runs/x",
+		});
 		reg.addCouncilMessage({ councilId: c.id, round: 1, role: "executor", content: "回应" });
 		const msgs = reg.councilTranscript(c.id);
 		expect(msgs[0].severity).toBe("blocking");
 		expect(msgs[1].severity ?? null).toBeNull();
 		// 渲染层带级别标注，chair 与角色进程看到同一份事实
 		expect(renderTranscript(reg, c.id)).toContain("[R1][auditor][blocking] 泄漏缺陷");
-		const act = reg
-			.listActivity({ action: "council.message" })
-			.find((a) => a.detail?.includes("泄漏缺陷"));
+		const act = reg.listActivity({ action: "council.message" }).find((a) => a.detail?.includes("泄漏缺陷"));
 		expect(act?.detail).toContain("auditor[blocking]");
 		// migrate 补列：旧账本（无 severity 列）打开后可写入
 		reg.close();
@@ -237,7 +291,13 @@ describe("council ledger", () => {
 		reg2.closeCouncil(c.id, "rejected", "用例收尾");
 		const c2 = reg2.openCouncil({ lineId: "sev", topic: "补列后复用" });
 		reg2.bumpCouncilRound(c2.id);
-		const id = reg2.addCouncilMessage({ councilId: c2.id, round: 1, role: "auditor", content: "补列后写入", severity: "advisory" });
+		const id = reg2.addCouncilMessage({
+			councilId: c2.id,
+			round: 1,
+			role: "auditor",
+			content: "补列后写入",
+			severity: "advisory",
+		});
 		expect(id).toBeGreaterThan(0);
 		expect(reg2.councilTranscript(c2.id).find((m) => m.id === id)?.severity).toBe("advisory");
 		reg2.close();

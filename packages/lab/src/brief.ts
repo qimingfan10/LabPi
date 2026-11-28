@@ -1,5 +1,5 @@
-import type { HypothesisRow, LabRegistry } from "./store.ts";
 import { readNoiseFloor } from "./hypothesis.ts";
+import type { HypothesisRow, LabRegistry } from "./store.ts";
 
 /**
  * 提问闸门与任务书渲染。只问会改变下一步动作的问题：

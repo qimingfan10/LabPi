@@ -71,10 +71,14 @@ describe("hypothesis ledger", () => {
 		});
 		reg.updateHypothesis(h.id, { status: "queued" });
 		reg.updateHypothesis(h.id, { status: "running" });
-		const run = reg.registerRun({ lineId: "line-a", hypothesisId: h.id });
+		const run = reg.registerRun({ lineId: "line-a", hypothesisId: h.id, tier: "controlled" });
 		reg.recordMetric(run.run_key, "score", 1);
 		reg.setVerification(run.run_key, "unverified", "no script");
 		expect(() => reg.decideHypothesis(h.id, "supported", { runKey: run.run_key })).toThrow(/verified/);
+		// exploratory run 即使已 verified 也不能支撑 supported 判定
+		const expRun = reg.registerRun({ lineId: "line-a", hypothesisId: h.id, tier: "exploratory" });
+		reg.setVerification(expRun.run_key, "verified", "rerun matched");
+		expect(() => reg.decideHypothesis(h.id, "supported", { runKey: expRun.run_key })).toThrow(/controlled/);
 		reg.setVerification(run.run_key, "verified", "rerun matched");
 		const decided = reg.decideHypothesis(h.id, "supported", { runKey: run.run_key });
 		expect(decided.status).toBe("supported");

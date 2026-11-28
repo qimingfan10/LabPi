@@ -2,8 +2,8 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, describe, expect, test } from "vitest";
-import { buildQuery, checkNovelty, parseAtomFeed, searchPapersCool } from "../src/novelty.ts";
 import { shortHash } from "../src/fingerprint.ts";
+import { buildQuery, checkNovelty, parseAtomFeed, searchPapersCool } from "../src/novelty.ts";
 import { LabRegistry } from "../src/store.ts";
 
 const ATOM_FIXTURE = `<?xml version='1.0' encoding='UTF-8'?>

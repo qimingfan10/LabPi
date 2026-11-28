@@ -42,7 +42,12 @@ describe("question gate", () => {
 
 	test("missing eval/anchor/held-out blocks; min effect defaults to 2x noise", () => {
 		const { reg, dir } = makeRegistry();
-		const h = fullHypothesis(reg, { evalRef: undefined, anchorRef: undefined, heldOutSpec: undefined, expectedGain: undefined });
+		const h = fullHypothesis(reg, {
+			evalRef: undefined,
+			anchorRef: undefined,
+			heldOutSpec: undefined,
+			expectedGain: undefined,
+		});
 		const ctx = { noiseFloorSd: 0.02 };
 		const check = checkBrief(h, ctx);
 		expect(check.pass).toBe(false);

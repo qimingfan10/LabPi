@@ -1,8 +1,9 @@
-import { mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import type { AgentToolResult } from "@earendil-works/pi-agent-core";
 import {
 	adjudicate,
+	aggregationReconcile,
 	auditEvaluator,
 	blockingOutstanding,
 	captureSnapshot,
@@ -13,21 +14,27 @@ import {
 	compareLines,
 	compareScenarios,
 	computeNoiseFloor,
+	coverageReconcile,
 	experimentBrief,
 	filterByDifficultyBand,
 	gatherBriefContext,
 	hypothesisContext,
+	type JobSpecInput,
+	jobCompletionGate,
 	LabRegistry,
 	outstandingIssues,
 	poolStats,
 	rankHypotheses,
 	recallMetrics,
 	renderBrief,
+	renderJobSpec,
 	renderTranscript,
 	runPythonScript,
+	runReconciliations,
 	spawnLabWorker,
 	validatePoolRows,
 	verifyRun,
+	withInstrumentProxy,
 	workerStatusView,
 } from "@earendil-works/pi-lab";
 import { type TSchema, Type } from "typebox";
@@ -79,6 +86,12 @@ export const LAB_TOOL_NAMES = [
 	"lab_council_post",
 	"lab_council_read",
 	"lab_council_verdict",
+	"lab_catalog_register",
+	"lab_catalog_list",
+	"lab_job_declare",
+	"lab_job_get",
+	"lab_reconcile_run",
+	"lab_job_close",
 ] as const;
 
 /** 方向层路由专用工具：worker 进程只执行派发方向，不做方向选择 */
@@ -183,6 +196,26 @@ export function labCommandClaims(reg: LabRegistry, status?: string): string {
 		.join("\n");
 }
 
+/** 从比较或引用参数里解析出的 run 引用中，找出 exploratory（非 controlled）的 run_key */
+function exploratoryRunRefs(reg: LabRegistry, candidates: unknown[]): string[] {
+	const out = new Set<string>();
+	for (const item of candidates) {
+		const key =
+			typeof item === "string"
+				? item
+				: typeof item === "object" && item !== null && typeof (item as { run_key?: unknown }).run_key === "string"
+					? (item as { run_key: string }).run_key
+					: undefined;
+		if (!key) continue;
+		const run = reg.getRun(key);
+		if (run && run.tier !== "controlled") out.add(key);
+	}
+	return [...out];
+}
+
+const EXPLORATORY_EXCLUSION =
+	"exploratory run 是探索数据，禁止进入线级比较与判断引用；升级为 controlled 需声明作业重跑。";
+
 /**
  * Completion gate, enforced in agent-session's beforeToolCall ahead of the extension runner:
  * a run cannot be marked completed without any recorded metric — conclusions must carry
@@ -202,6 +235,11 @@ export function labBeforeToolCheck(
 		evidence_class?: string;
 		note?: string;
 		hypothesis_id?: string;
+		line_a?: string;
+		line_b?: string;
+		run_a?: string;
+		run_b?: string;
+		evidence?: unknown;
 	};
 	// 线绑定：worker 进程只能写自己绑定的实验线（单一写入者）
 	const boundLine = process.env.LAB_LINE_ID;
@@ -261,6 +299,14 @@ export function labBeforeToolCheck(
 				reason: `本进程角色为 ${role}：禁止调用 ${toolName}。审计员只读证据并质证，主持人只裁决，执行者不自行给出裁决。`,
 			};
 		}
+	}
+	// 目录 router 专属：仪器与数据目录由 router 会话维护，执行者只按 catalog_id 引用，不自备仪器
+	if (toolName === "lab_catalog_register" && process.env.LAB_ROLE) {
+		return {
+			block: true,
+			reason:
+				"目录由 router 会话维护（lab_catalog_register）：执行者只引用 catalog_id，不自备仪器与数据。需要新条目时在报告里说明，由 router 登记后再声明作业。",
+		};
 	}
 	// 派发绑定假设：dispatch --hypothesis 派发的 run 必须挂在该假设下，防止方向与证据脱钩
 	const boundHypothesis = process.env.LAB_HYPOTHESIS_ID;
@@ -322,6 +368,12 @@ export function labBeforeToolCheck(
 				reason: `Run ${a.run_key} 未通过群聊评审裁决（${detail}）。run 完成前必须先用 lab_council_open 召集 council 质证，由 chair 裁决 approved；没有裁决、被拒绝（rejected）或轮次耗尽（expired）的 run 一律不能标 completed——「说过完成了」本身不是证据。`,
 			};
 		}
+		// 受控完成对账门禁：controlled run 完成前三类对账（coverage/aggregation/provenance）
+		// 必须全部 pass，fail-closed 由 jobCompletionGate 给出缺口明细
+		if (run.tier === "controlled") {
+			const gate = jobCompletionGate(getLabRegistry(cwd), a.run_key);
+			if (gate) return gate;
+		}
 		const metrics = getLabRegistry(cwd).listMetrics({ runKey: a.run_key });
 		if (metrics.length === 0) {
 			return {
@@ -349,6 +401,42 @@ export function labBeforeToolCheck(
 				block: true,
 				reason:
 					"声明 evidence_class=manual 时必须在 note 里写明证据来源（哪个文件、哪次人工核对、什么外部数据），否则无来源指标会混进账本。",
+			};
+		}
+	}
+	// 受控评测前置：controlled run 必须先声明受控作业，评测才可执行（与 eval 工具内的分支同一语义）
+	if (toolName === "lab_eval_run_python" && a.run_key) {
+		const run = getLabRegistry(cwd).getRun(a.run_key);
+		if (run?.tier === "controlled" && !getLabRegistry(cwd).getJobByRun(a.run_key)) {
+			return {
+				block: true,
+				reason: `controlled run ${a.run_key} 尚未声明受控作业：先 lab_job_declare 声明作业（总体成员、仪器、参数、聚合方式），再执行评测。`,
+			};
+		}
+	}
+	// exploratory 隔离：探索数据禁止进入线级比较、run 级配对与判断引用
+	if (toolName === "lab_compare_lines" && (a.line_a || a.line_b)) {
+		const reg = getLabRegistry(cwd);
+		const bad = exploratoryRunRefs(reg, [
+			...(a.line_a ? reg.listRuns(a.line_a).map((r) => r.run_key) : []),
+			...(a.line_b ? reg.listRuns(a.line_b).map((r) => r.run_key) : []),
+		]);
+		if (bad.length > 0) {
+			return { block: true, reason: `线中含 exploratory run（${bad.join(", ")}）。${EXPLORATORY_EXCLUSION}` };
+		}
+	}
+	if (toolName === "lab_compare_runs" && (a.run_a || a.run_b)) {
+		const bad = exploratoryRunRefs(getLabRegistry(cwd), [a.run_a, a.run_b]);
+		if (bad.length > 0) {
+			return { block: true, reason: `配对涉及 exploratory run（${bad.join(", ")}）。${EXPLORATORY_EXCLUSION}` };
+		}
+	}
+	if (toolName === "lab_record_claim" && Array.isArray(a.evidence)) {
+		const bad = exploratoryRunRefs(getLabRegistry(cwd), a.evidence);
+		if (bad.length > 0) {
+			return {
+				block: true,
+				reason: `claim evidence 引用了 exploratory run（${bad.join(", ")}）。${EXPLORATORY_EXCLUSION}`,
 			};
 		}
 	}
@@ -397,6 +485,14 @@ export function buildLabStateCard(cwd: string): string | undefined {
 	const nearBreaker = lines.filter((l) => l.status !== "paused" && Number(l.consecutive_failures ?? 0) >= 2);
 	const openCouncils = reg.listCouncils({ status: "open" });
 	const blockedCouncils = reg.listCouncils().filter((c) => c.status === "rejected" || c.status === "expired");
+	// 受控作业：未声明作业的 running 受控 run 与对账 fail 的作业
+	const controlledNoJob = reg
+		.listRuns()
+		.filter((r) => r.tier === "controlled" && r.status === "running" && !reg.getJobByRun(r.run_key));
+	const reconFails = reg
+		.listJobs()
+		.map((job) => ({ job, fails: reg.latestReconciliations(job.id).filter((x) => x.status !== "pass") }))
+		.filter(({ fails }) => fails.length > 0);
 
 	const attention: string[] = [];
 	for (const l of paused)
@@ -417,6 +513,12 @@ export function buildLabStateCard(cwd: string): string | undefined {
 	for (const c of openCouncils)
 		attention.push(
 			`council ${c.id} 待质证${c.run_key ? `（run ${c.run_key}）` : ""}：${c.topic}（round ${c.round}/${c.max_rounds}，未决质疑 ${outstandingIssues(reg, c.id).length}，其中 blocking ${blockingOutstanding(reg, c.id).length}）→ 补齐证据后由 chair 用 lab_council_verdict 裁决`,
+		);
+	for (const r of controlledNoJob)
+		attention.push(`受控 run ${r.run_key} 未声明作业 → lab_job_declare 声明（总体成员、仪器、参数、聚合方式）`);
+	for (const { job, fails } of reconFails)
+		attention.push(
+			`作业 ${job.id}（run ${job.run_key}）对账 fail：${fails.map((f) => `${f.kind}（${f.note ?? ""}）`).join("；")} → 修复后 lab_reconcile_run 重算`,
 		);
 
 	// 方向层：只在 router 会话展示待决假设与闸门问题
@@ -443,15 +545,20 @@ export function buildLabStateCard(cwd: string): string | undefined {
 	const lastLine = lines.at(-1);
 	if (lastLine) parts.push(`Current line: ${lastLine.id} (${lines.length} lines total)`);
 	parts.push(attention.length ? `Attention:\n${attention.map((x) => `- ${x}`).join("\n")}` : "Attention: none");
-	if (blockedCouncils.length > 0) {
-		parts.push(
-			`完成被拦:\n${blockedCouncils
-				.map(
-					(c) =>
-						`- council ${c.id}${c.run_key ? `（run ${c.run_key}）` : ""} ${c.status}：${c.verdict_note ?? c.topic} → 修复后重新 lab_council_open 召集评审`,
-				)
-				.join("\n")}`,
-		);
+	if (blockedCouncils.length > 0 || reconFails.length > 0) {
+		const blockedItems = [
+			...blockedCouncils.map(
+				(c) =>
+					`- council ${c.id}${c.run_key ? `（run ${c.run_key}）` : ""} ${c.status}：${c.verdict_note ?? c.topic} → 修复后重新 lab_council_open 召集评审`,
+			),
+			...reconFails.map(
+				({ job, fails }) =>
+					`- 作业 ${job.id}（run ${job.run_key}）对账未过：${fails
+						.map((f) => `${f.kind}（${f.note ?? ""}）`)
+						.join("；")} → 修复后 lab_reconcile_run 重算，再标完成`,
+			),
+		];
+		parts.push(`完成被拦:\n${blockedItems.join("\n")}`);
 	}
 	if (directions.length > 0) parts.push(`Directions:\n${directions.map((x) => `- ${x}`).join("\n")}`);
 	parts.push(
@@ -704,7 +811,32 @@ export function createLabToolDefinitions(cwd: string): LabToolDef[] {
 					context: params.context,
 					reviseReason: params.revise_reason,
 				});
-				return json({ artifact: "results/per_scenario.json", n: values.length, metric });
+				// 受控作业自动对账：叶子登记即重算 coverage 与 aggregation 并落账；
+				// fail 不阻断登记，由完成门禁统一拦截
+				const run = reg().getRun(params.run_key);
+				const job = run ? reg().getJobByRun(params.run_key) : undefined;
+				let reconciliation: unknown;
+				if (run?.tier === "controlled" && job) {
+					const coverage = coverageReconcile(reg(), job);
+					const aggregation = aggregationReconcile(reg(), job);
+					for (const r of [coverage, aggregation]) {
+						reg().addReconciliation({
+							jobId: job.id,
+							runKey: job.run_key,
+							kind: r.kind,
+							status: r.status,
+							expected: r.expected,
+							actual: r.actual,
+							note: r.note,
+						});
+					}
+					reconciliation = {
+						job: job.id,
+						coverage: { status: coverage.status, note: coverage.note },
+						aggregation: { status: aggregation.status, note: aggregation.note },
+					};
+				}
+				return json({ artifact: "results/per_scenario.json", n: values.length, metric, reconciliation });
 			},
 		}),
 		defineTool({
@@ -899,6 +1031,91 @@ export function createLabToolDefinitions(cwd: string): LabToolDef[] {
 				),
 			}),
 			async execute(_id, params) {
+				// 受控分支：controlled run 必须已声明作业；整个执行 + 快照 + 对账流程
+				// 包在 withInstrumentProxy 里，作业声明的仪器经本地代理调用并落审计
+				const run0 = reg().getRun(params.run_key);
+				if (run0?.tier === "controlled") {
+					const job0 = reg().getJobByRun(params.run_key);
+					if (!job0) {
+						return json({
+							ok: false,
+							failClass: "format_violation",
+							reason:
+								"controlled 等级的 run 必须先 lab_job_declare 声明作业（总体成员、仪器、参数、聚合方式），才能执行评测。",
+						});
+					}
+					return await withInstrumentProxy(reg(), params.run_key, async (jobEnv) => {
+						const result = await runPythonScript(params.script, params.args ?? [], {
+							timeoutMs: (params.timeout_sec ?? 1800) * 1000,
+							logDir: join(runsDir(), params.run_key, "logs"),
+							cwd,
+							env: jobEnv,
+						});
+						if (!result.ok) {
+							return json({
+								ok: false,
+								failClass: "infra_error",
+								reason: result.reason,
+								exitCode: result.exitCode,
+								log: result.logRelPath,
+								stderrTail: result.stderr.slice(-500),
+							});
+						}
+						// 登记复现命令：独立复核据此重跑，执行者不能自证
+						reg().setRunEvalSpec(params.run_key, {
+							script: params.script,
+							args: params.args ?? [],
+							timeoutSec: params.timeout_sec ?? 1800,
+							tolerance: params.tolerance,
+						});
+						// 输入快照：脚本副本 + 数据/环境/git 指纹，供日后回溯与漂移检测
+						let snapshotInfo: { script_hash: string; captured_at: string; path: string } | undefined;
+						try {
+							const manifest = captureSnapshot({
+								project: cwd,
+								script: params.script,
+								runDir: join(runsDir(), params.run_key),
+								dataPaths: params.data_paths,
+							});
+							reg().setSnapshotMeta(params.run_key, manifest.script.sha256, manifest.captured_at);
+							reg().attachArtifact(params.run_key, "snapshot/manifest.json", "snapshot");
+							snapshotInfo = {
+								script_hash: manifest.script.sha256.slice(0, 12),
+								captured_at: manifest.captured_at,
+								path: `snapshot/${manifest.script.copy}`,
+							};
+						} catch (err) {
+							// 快照失败不阻断实验，但必须显式记录
+							reg().attachJsonArtifact(
+								params.run_key,
+								"snapshot/error.json",
+								{ error: (err as Error).message, at: new Date().toISOString() },
+								"snapshot",
+							);
+						}
+						reg().attachArtifact(params.run_key, result.logRelPath, "log");
+						// 代理落了仪器调用审计时把 JSONL 登记为工件：provenance 对账与 council 质证共用同一份事实
+						if (existsSync(join(runsDir(), params.run_key, "audit", "instrument_calls.jsonl"))) {
+							reg().attachArtifact(params.run_key, "audit/instrument_calls.jsonl", "audit");
+						}
+						// 执行成功即跑一轮三类对账并落账：叶子未登记时多为 fail 属预期，
+						// 完成门禁只看每个 kind 的最新判定，补齐后重跑即可
+						const recon = runReconciliations(reg(), job0);
+						return json({
+							ok: true,
+							exitCode: result.exitCode,
+							log: result.logRelPath,
+							stdoutTail: result.stdout.slice(-1500),
+							snapshot: snapshotInfo,
+							recon: {
+								pass: recon.pass,
+								failed: recon.failed,
+								results: recon.results.map((r) => ({ kind: r.kind, status: r.status, note: r.note })),
+							},
+							note: "评测命令已登记，脚本已快照；可用 lab_verify_run 做独立复核（用快照副本重跑并比对账本指标）。此轮对账 fail 属预期（叶子尚未登记），补齐后 lab_reconcile_run 重算。",
+						});
+					});
+				}
 				const result = await runPythonScript(params.script, params.args ?? [], {
 					timeoutMs: (params.timeout_sec ?? 1800) * 1000,
 					logDir: join(runsDir(), params.run_key, "logs"),
@@ -1581,7 +1798,9 @@ export function createLabToolDefinitions(cwd: string): LabToolDef[] {
 							[
 								`Error: council ${params.council_id} 仍有 ${blocking.length} 条未决的阻塞级质疑（severity=blocking），approved 被拒绝。`,
 								"未决阻塞项:",
-								...blocking.map((i) => `- [R${i.round}] msg#${i.msgId}${i.refs ? `（refs: ${i.refs}）` : ""} ${i.text}`),
+								...blocking.map(
+									(i) => `- [R${i.round}] msg#${i.msgId}${i.refs ? `（refs: ${i.refs}）` : ""} ${i.text}`,
+								),
 								"blocking 质疑在本场 council 内不可解除（执行者回应或任何解除登记都不清零）：质疑成立且缺陷未修复时，唯一出路是 rejected；修复后用 lab_council_open 新开一场评审。",
 							].join("\n"),
 						);
@@ -1595,6 +1814,159 @@ export function createLabToolDefinitions(cwd: string): LabToolDef[] {
 							? "该 run 的完成门禁已放行，可以 lab_update_run status=completed。"
 							: "裁决 rejected：修复问题后重新 lab_council_open 召集评审。",
 				});
+			},
+		}),
+
+		// ---------- 受控作业（controlled tier）：目录、作业声明、对账与关闭 ----------
+
+		defineTool({
+			name: "lab_catalog_register",
+			label: "Register catalog entry",
+			description:
+				"Register an entry in the controlled-job catalog (instrument | dataset | eval). Instruments declare an endpoint baseUrl plus the expected response model; datasets/evals declare a project-relative file path fingerprinted by content sha256. Entries are immutable: re-registering the same id with a different fingerprint is rejected, changed content must become a new entry. Router-session only (any LAB_ROLE is blocked at the gate): executors reference entries by catalog_id in job specs and never bring their own instruments.",
+			parameters: Type.Object({
+				id: Type.String({ description: "Catalog entry id, e.g. inst-judge-main" }),
+				kind: Type.Union([Type.Literal("instrument"), Type.Literal("dataset"), Type.Literal("eval")]),
+				ref: Type.String({
+					description: "instrument: endpoint baseUrl; dataset/eval: project-relative file path",
+				}),
+				model: Type.Optional(
+					Type.String({
+						description: "instrument only: expected response model, provenance reconciles against it",
+					}),
+				),
+				meta: Type.Optional(Type.String({ description: "JSON string of extra metadata" })),
+			}),
+			promptGuidelines: [
+				"目录由 router 会话维护：执行者只引用 catalog_id，需要新仪器或新数据时在报告里说明，由 router 登记。",
+			],
+			async execute(_id, params) {
+				const meta = params.meta === undefined ? undefined : (JSON.parse(params.meta) as Record<string, unknown>);
+				const entry = reg().addCatalogEntry({
+					id: params.id,
+					kind: params.kind,
+					ref: params.ref,
+					model: params.model,
+					meta,
+				});
+				return json(entry);
+			},
+		}),
+		defineTool({
+			name: "lab_catalog_list",
+			label: "List catalog entries",
+			description:
+				"List catalog entries (optionally filtered by kind): id, kind, ref, model and fingerprint prefix. The catalog is the shared source of truth that controlled job specs reference by catalog_id.",
+			parameters: Type.Object({
+				kind: Type.Optional(
+					Type.Union([Type.Literal("instrument"), Type.Literal("dataset"), Type.Literal("eval")]),
+				),
+			}),
+			async execute(_id, params) {
+				const rows = reg().listCatalog(params.kind);
+				if (rows.length === 0) return text("(catalog empty)");
+				return text(
+					rows
+						.map(
+							(e) =>
+								`${e.id}\t${e.kind}\t${e.ref}${e.model ? ` model=${e.model}` : ""}\tfp=${e.fingerprint.slice(0, 12)}`,
+						)
+						.join("\n"),
+				);
+			},
+		}),
+		defineTool({
+			name: "lab_job_declare",
+			label: "Declare controlled job",
+			description:
+				'Declare the controlled job for a controlled-tier run — the single source of detail for that run. spec is a JSON string: populations[].{id,kind,members}, instruments[].{role,catalog_id,min_calls}, data[].{catalog_id,path}, params, aggregate{stat:"mean",metric,tolerance?}. Returns job id, spec_hash and the rendered spec. Narrative vs spec conflicts resolve in favor of the spec; the spec is immutable after declaration — changed details require lab_job_close, then a new declaration with a re-run.',
+			parameters: Type.Object({
+				run_key: Type.String(),
+				spec: Type.String({
+					description:
+						'JSON string: {"populations":[{"id","kind","members":[...]}],"instruments":[{"role","catalog_id","min_calls"}],"data":[{"catalog_id","path"}],"params":{...},"aggregate":{"stat":"mean","metric":"...","tolerance":1e-6}}',
+				}),
+			}),
+			promptGuidelines: [
+				"验收级实验先声明作业：总体成员、仪器、参数、聚合方式全部写进 spec，任务书叙述与 spec 冲突时以 spec 为准。",
+			],
+			async execute(_id, params) {
+				const spec = JSON.parse(params.spec) as JobSpecInput;
+				const job = reg().declareJob(params.run_key, spec);
+				return json({
+					job: job.id,
+					run_key: job.run_key,
+					spec_hash: job.spec_hash,
+					spec_rendered: renderJobSpec(spec),
+					note: "controlled run 的唯一细节来源：叙述与 spec 冲突时以 spec 为准；声明后 spec 不可改，改细节需 lab_job_close 后重开新作业并重跑。",
+				});
+			},
+		}),
+		defineTool({
+			name: "lab_job_get",
+			label: "Show controlled job",
+			description:
+				"Show a controlled job: status, run/line binding, the rendered job spec (populations/instruments/data/params/aggregate) and the latest reconciliation verdict per kind (coverage/aggregation/provenance). Resolves by job_id, or by run_key when job_id is omitted.",
+			parameters: Type.Object({
+				run_key: Type.Optional(Type.String({ description: "Resolve the run's latest job" })),
+				job_id: Type.Optional(Type.String()),
+			}),
+			async execute(_id, params) {
+				const job = params.job_id
+					? reg().getJob(params.job_id)
+					: params.run_key
+						? reg().getJobByRun(params.run_key)
+						: undefined;
+				if (!job) return text("Error: job not found — provide job_id, or run_key of a controlled run");
+				const recon = reg().latestReconciliations(job.id);
+				const reconText =
+					recon.length === 0
+						? "RECONCILIATIONS\n  （尚未对账：lab_reconcile_run 或 lab_record_scenario_scores 会落账）"
+						: `RECONCILIATIONS\n${recon.map((r) => `  ${r.kind} [${r.status}] ${r.note ?? ""}`).join("\n")}`;
+				return text(
+					[
+						`${job.id} [${job.status}] run=${job.run_key}${job.line_id ? ` line=${job.line_id}` : ""} spec_hash=${job.spec_hash.slice(0, 12)}`,
+						renderJobSpec(JSON.parse(job.spec)),
+						reconText,
+					].join("\n"),
+				);
+			},
+		}),
+		defineTool({
+			name: "lab_reconcile_run",
+			label: "Run job reconciliations",
+			description:
+				"Run all three reconciliations (coverage: scenario coverage; aggregation: recompute the aggregate from leaves; provenance: instrument-call audit) for the job bound to a run, and append each verdict to the ledger. Re-runnable: the completion gate looks only at the latest verdict per kind. Returns {pass, failed, per-kind status/note}.",
+			parameters: Type.Object({
+				run_key: Type.String(),
+			}),
+			async execute(_id, params) {
+				const job = reg().getJobByRun(params.run_key);
+				if (!job) {
+					return text(
+						`Error: run ${params.run_key} 没有关联作业（controlled run 先 lab_job_declare 声明，exploratory run 无需对账）`,
+					);
+				}
+				const summary = runReconciliations(reg(), job);
+				return json({
+					job: job.id,
+					run_key: job.run_key,
+					pass: summary.pass,
+					failed: summary.failed,
+					results: summary.results.map((r) => ({ kind: r.kind, status: r.status, note: r.note })),
+				});
+			},
+		}),
+		defineTool({
+			name: "lab_job_close",
+			label: "Close controlled job",
+			description:
+				"Close a controlled job (open -> closed). Closing is not required for completion; it finalizes the spec so a new job with a new spec can be declared for the same run after a re-run.",
+			parameters: Type.Object({
+				job_id: Type.String(),
+			}),
+			async execute(_id, params) {
+				return json(reg().closeJob(params.job_id));
 			},
 		}),
 	];

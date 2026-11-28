@@ -1,8 +1,8 @@
+import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { createHash } from "node:crypto";
-import type { HypothesisRow, LabRegistry } from "./store.ts";
 import { shortHash } from "./fingerprint.ts";
+import type { HypothesisRow, LabRegistry } from "./store.ts";
 
 /**
  * 新颖性检索：papers.cool 提供 arXiv 的大召回池（单次最多 1000 条，
@@ -156,7 +156,8 @@ export function parseAtomFeed(xml: string): AtomEntry[] {
 			return m ? decodeXml(m[1].trim()) : "";
 		};
 		const idRaw = pick("id");
-		const arxivId = idRaw.match(/arxiv\.org\/abs\/([^<\s]+)/)?.[1] ?? idRaw.match(/papers\.cool\/arxiv\/([^<\s]+)/)?.[1] ?? idRaw;
+		const arxivId =
+			idRaw.match(/arxiv\.org\/abs\/([^<\s]+)/)?.[1] ?? idRaw.match(/papers\.cool\/arxiv\/([^<\s]+)/)?.[1] ?? idRaw;
 		entries.push({
 			id: arxivId,
 			title: pick("title").replace(/\s+/g, " "),
@@ -344,7 +345,11 @@ function dedupe(candidates: NoveltyCandidate[]): NoveltyCandidate[] {
 		const key = c.title.toLowerCase().replace(/\s+/g, " ").trim();
 		const prev = seen.get(key);
 		// 同标题保留信息更全的一条：有引用数的优先，其次分数高的
-		if (!prev || (c.citations ?? 0) > (prev.citations ?? 0) || (c.citations === prev.citations && c.score > prev.score)) {
+		if (
+			!prev ||
+			(c.citations ?? 0) > (prev.citations ?? 0) ||
+			(c.citations === prev.citations && c.score > prev.score)
+		) {
 			seen.set(key, c);
 		}
 	}
@@ -370,7 +375,13 @@ export async function checkNovelty(
 
 	if (opts.offline) {
 		const cached = readCache(cacheDir, query, ttl);
-		return { query, candidates: cached ?? [], sources: cached ? ["cache"] : [], errors: ["offline"], cached: Boolean(cached) };
+		return {
+			query,
+			candidates: cached ?? [],
+			sources: cached ? ["cache"] : [],
+			errors: ["offline"],
+			cached: Boolean(cached),
+		};
 	}
 
 	let all: NoveltyCandidate[] = [];
@@ -379,10 +390,7 @@ export async function checkNovelty(
 		all = cached;
 		sources.push("cache");
 	} else {
-		const [papers, openalex] = await Promise.allSettled([
-			searchPapersCool(query, opts),
-			searchOpenAlex(query, opts),
-		]);
+		const [papers, openalex] = await Promise.allSettled([searchPapersCool(query, opts), searchOpenAlex(query, opts)]);
 		if (papers.status === "fulfilled") {
 			all.push(...papers.value);
 			sources.push("papers_cool");

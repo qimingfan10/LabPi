@@ -154,7 +154,9 @@ export function buildProgressGraph(input: ProgressInput): ProgressGraph {
 			})),
 		};
 	});
-	nodes.sort((a, b) => (a.first_started_at ?? "").localeCompare(b.first_started_at ?? "") || a.stage.localeCompare(b.stage));
+	nodes.sort(
+		(a, b) => (a.first_started_at ?? "").localeCompare(b.first_started_at ?? "") || a.stage.localeCompare(b.stage),
+	);
 
 	const incoming = new Map<string, ProgressEdge[]>();
 	const outgoing = new Map<string, ProgressEdge[]>();
@@ -162,7 +164,7 @@ export function buildProgressGraph(input: ProgressInput): ProgressGraph {
 		incoming.set(e.to, [...(incoming.get(e.to) ?? []), e]);
 		outgoing.set(e.from, [...(outgoing.get(e.from) ?? []), e]);
 	}
-	const roots = nodes.filter((n) => !(incoming.get(n.stage)?.length)).map((n) => n.stage);
+	const roots = nodes.filter((n) => !incoming.get(n.stage)?.length).map((n) => n.stage);
 
 	// 环检测：阶段图理论上应是 DAG，出现环说明 parent_stage 或谱系被错误地互指
 	const cycles: string[][] = [];

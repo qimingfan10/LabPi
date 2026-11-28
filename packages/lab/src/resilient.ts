@@ -49,6 +49,8 @@ export interface CallResult {
 	ok: boolean;
 	endpoint?: string;
 	model?: string;
+	/** 上游响应体顶层 model 字段：服务端实际返回的模型，可与请求的 model 不一致 */
+	responseModel?: string;
 	content?: string;
 	reasoning?: string;
 	failClass?: LlmFailClass;
@@ -68,6 +70,8 @@ interface AuditLine {
 	ts: string;
 	endpoint: string;
 	model: string;
+	/** 上游响应体顶层 model 字段：解析得到就记录，infra 层失败通常缺失 */
+	response_model?: string;
 	prompt_chars: number;
 	response_chars: number;
 	latency_ms: number;
@@ -191,6 +195,7 @@ export class ResilientLLM {
 						ok: true,
 						endpoint: name,
 						model: target.config.model,
+						responseModel: r.responseModel,
 						content: r.content,
 						reasoning: r.reasoning,
 						latencyMs: Date.now() - t0,
@@ -200,6 +205,7 @@ export class ResilientLLM {
 						ts: nowIso(),
 						endpoint: name,
 						model: target.config.model,
+						response_model: r.responseModel,
 						prompt_chars: messages.reduce((n, m) => n + m.content.length, 0),
 						response_chars: (r.content?.length ?? 0) + (r.reasoning?.length ?? 0),
 						latency_ms: result.latencyMs,
@@ -212,6 +218,7 @@ export class ResilientLLM {
 					ok: false,
 					endpoint: name,
 					model: target.config.model,
+					responseModel: r.responseModel,
 					failClass: r.failClass,
 					error: r.error,
 					latencyMs: Date.now() - t0,
@@ -233,6 +240,7 @@ export class ResilientLLM {
 			ts: nowIso(),
 			endpoint: lastResult.endpoint ?? "none",
 			model: lastResult.model ?? "none",
+			response_model: lastResult.responseModel,
 			prompt_chars: messages.reduce((n, m) => n + m.content.length, 0),
 			response_chars: 0,
 			latency_ms: lastResult.latencyMs,
@@ -251,7 +259,8 @@ export class ResilientLLM {
 		maxTokens?: number,
 		temperature?: number,
 	): Promise<
-		{ ok: true; content: string; reasoning?: string } | { ok: false; failClass: LlmFailClass; error: string }
+		| { ok: true; content: string; reasoning?: string; responseModel?: string }
+		| { ok: false; failClass: LlmFailClass; error: string; responseModel?: string }
 	> {
 		const controller = new AbortController();
 		const timer = setTimeout(() => controller.abort(), this.timeoutMs);
@@ -281,10 +290,13 @@ export class ResilientLLM {
 				};
 			}
 			const data = (await resp.json()) as {
+				model?: unknown;
 				choices?: {
 					message?: { content?: string | null; reasoning?: string | null; reasoning_content?: string | null };
 				}[];
 			};
+			// 捕获响应体顶层 model：服务端实际返回的模型标识，审计与对账据此发现静默换模
+			const responseModel = typeof data.model === "string" && data.model.length > 0 ? data.model : undefined;
 			const message = data.choices?.[0]?.message;
 			const content = message?.content ?? "";
 			const reasoning = message?.reasoning ?? message?.reasoning_content ?? undefined;
@@ -297,9 +309,10 @@ export class ResilientLLM {
 					error: reasoning
 						? "content 为空，仅返回 reasoning（推理预算不足或服务端结构异常）"
 						: "content 与 reasoning 均为空",
+					responseModel,
 				};
 			}
-			return { ok: true, content, reasoning };
+			return { ok: true, content, reasoning, responseModel };
 		} catch (err) {
 			const msg = err instanceof Error ? err.message : String(err);
 			return { ok: false, failClass: "infra_error", error: msg };

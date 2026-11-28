@@ -40,7 +40,13 @@ A research ledger fears two things most: the executor grading its own work, and 
 | snapshot.ts | Input snapshot: script copy, data/environment/git fingerprint manifest, for retrospection and drift determination |
 | worker.ts | Router/worker process orchestration |
 | council.ts | Group-chat review pure-function layer: open challenges, blocking latch, verdict gate (fail-closed) |
+| jobs.ts | Controlled jobs: declared specs, coverage/aggregation/provenance reconciliation, completion gate (fail-closed) |
+| instrument-proxy.ts | Local instrument proxy for controlled jobs: deny-by-default model allowlist, per-call JSONL audit, controlled env injection |
 
 ## Group-chat review (council)
 
 The four tools `lab_council_open / post / read / verdict` support three roles — executor, auditor and chair — cross-examining each other around a single shared transcript: the executor truthfully reports on completion of the task brief, the auditor reads the ledger and artifacts read-only and challenges item by item (defects graded with `severity=blocking`), and the chair reads through the record and returns a verdict of approved or rejected. A blocking challenge is a lifetime latch within that council and must reach zero before `approved`; "constraint-qualified release" is refused at both the ledger layer and the tool layer. The run completion gate requires a council covering the run with status approved; rejected and expired are handled as fail-closed without exception.
+
+## Controlled jobs (declared specs, instrument proxy, reconciliation gates)
+
+A controlled run declares a job up front — populations, instruments, data, params and the aggregate — and that spec is the single source of experiment details. Instruments are catalog entries registered by the router and immutable on fingerprint drift, and every instrument call is served through a local proxy that denies undeclared models by default and appends one audit line per call (success, refusal or upstream failure) to `audit/instrument_calls.jsonl`. Completion of a controlled run is gated by three reconciliations: coverage of declared populations against the per-scenario artifact, aggregation recomputed from leaf scores against the ledger metric, and provenance re-counting the proxy's audit lines per declared role against the catalog models — any fail verdict blocks completion fail-closed. The exploratory tier stays unconstrained by jobs but is barred from comparisons and claims that reference controlled runs.

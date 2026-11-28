@@ -81,9 +81,9 @@ describe("evaluator audit", () => {
 		reg.createLine("line-a");
 		const script = join(dir, "eval_ok.py");
 		const probe = join(dir, "eval_bad.py");
-		writeFileSync(script, 'print(\'RESULT_JSON: {"score": 1.0}\')\n', "utf-8");
+		writeFileSync(script, "print('RESULT_JSON: {\"score\": 1.0}')\n", "utf-8");
 		// 探针与参考值一致：评测器分辨不出坏实现 → 记一次漏检
-		writeFileSync(probe, 'print(\'RESULT_JSON: {"score": 1.0}\')\n', "utf-8");
+		writeFileSync(probe, "print('RESULT_JSON: {\"score\": 1.0}')\n", "utf-8");
 		const run = reg.registerRun({ lineId: "line-a" });
 		reg.recordMetric(run.run_key, "score", 1.0);
 		reg.setRunEvalSpec(run.run_key, { script, probes: [{ script: probe }] });

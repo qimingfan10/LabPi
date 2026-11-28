@@ -23,11 +23,7 @@ function requireCouncil(reg: LabRegistry, councilId: string): CouncilRow {
 }
 
 /** 渲染质证记录：chair 与各角色进程据此对同一份事实发言 */
-export function renderTranscript(
-	reg: LabRegistry,
-	councilId: string,
-	opts: { fromRound?: number } = {},
-): string {
+export function renderTranscript(reg: LabRegistry, councilId: string, opts: { fromRound?: number } = {}): string {
 	const council = requireCouncil(reg, councilId);
 	const messages: CouncilMessageRow[] = reg
 		.councilTranscript(councilId)

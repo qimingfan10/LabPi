@@ -1,7 +1,8 @@
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { nowIso, shortHash, stableStringify } from "./fingerprint.ts";
+import { sha256File } from "./snapshot.ts";
 
 export interface LineRow {
 	id: string;
@@ -22,6 +23,8 @@ export interface RunRow {
 	title?: string;
 	/** 绑定的研究假设（H-0001 形式）；方向层据此聚合证据 */
 	hypothesis_id?: string;
+	/** 受控分层：controlled 的 run 完成前必须声明受控作业并通过三类对账（fail-closed） */
+	tier?: string;
 	stage?: string;
 	model?: string;
 	endpoint?: string;
@@ -264,6 +267,61 @@ export interface CouncilMessageRow {
 	ts: string;
 }
 
+/** 受控作业目录：仪器、数据与评测的一等登记条目。instrument 的 ref 是端点 baseUrl，
+ *  dataset/eval 的 ref 是项目相对位置；指纹一经登记不可变，新内容须登记新条目 */
+export interface CatalogEntryRow {
+	id: string;
+	/** instrument | dataset | eval */
+	kind: string;
+	/** instrument: 端点 baseUrl；dataset/eval: 项目相对位置 */
+	ref: string;
+	/** instrument: shortHash({ref, model})；dataset/eval: 文件内容 sha256 */
+	fingerprint: string;
+	/** instrument: 期望的响应 model 字段，provenance 对账据此判定越界 */
+	model?: string;
+	meta?: string;
+	created_at: string;
+}
+
+/** 受控作业：controlled tier 的 run 必须先声明作业并通过对账才能标记完成；
+ *  spec 是 JobSpecInput 的稳定序列化，spec_hash 供状态卡与提示词引用 */
+export interface JobRow {
+	id: string;
+	run_key: string;
+	line_id?: string;
+	spec: string;
+	spec_hash: string;
+	/** open | closed；评测结束后仍 open 属正常，closed 非完成必需 */
+	status: string;
+	created_at: string;
+	closed_at?: string;
+}
+
+/** 受控作业对账记录：coverage（场景覆盖）/ aggregation（聚合重算）/ provenance（仪器溯源）
+ *  三类各取 id 最大的一条作为最新判定，可重复执行，旧记录保留为历史 */
+export interface ReconciliationRow {
+	id: number;
+	job_id: string;
+	run_key: string;
+	kind: string;
+	/** pass | fail */
+	status: string;
+	expected?: string;
+	actual?: string;
+	note?: string;
+	ts: string;
+}
+
+/** 受控作业规格：populations 声明要覆盖的成员全集，instruments 绑定目录里的仪器条目，
+ *  aggregate 声明聚合统计方式（当前只支持 mean）；spec_hash 按稳定序列化计算 */
+export interface JobSpecInput {
+	populations: { id: string; kind: string; members: string[] }[];
+	instruments: { role: string; catalog_id: string; min_calls?: number }[];
+	data?: { catalog_id: string; path: string }[];
+	params?: Record<string, unknown>;
+	aggregate: { stat: "mean"; over: string; metric: string; tolerance?: number };
+}
+
 export interface RunInput {
 	lineId: string;
 	title?: string;
@@ -274,6 +332,8 @@ export interface RunInput {
 	note?: string;
 	/** 绑定研究假设：dispatch --hypothesis 派发的 run 必须携带 */
 	hypothesisId?: string;
+	/** 受控分层：缺省按 LAB_TIER 环境变量解析（controlled 之外的取值一律 exploratory） */
+	tier?: string;
 }
 
 export interface MetricInput {
@@ -541,6 +601,35 @@ CREATE TABLE IF NOT EXISTS council_messages (
   ts TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_council_messages_council ON council_messages(council_id);
+CREATE TABLE IF NOT EXISTS catalog (
+  id TEXT PRIMARY KEY,
+  kind TEXT NOT NULL,           -- instrument|dataset|eval
+  ref TEXT NOT NULL,            -- instrument: 端点 baseUrl；dataset/eval: 项目相对位置
+  fingerprint TEXT NOT NULL,
+  model TEXT,                   -- instrument: 期望的响应 model 字段
+  meta TEXT,
+  created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS jobs (
+  id TEXT PRIMARY KEY,          -- job-<run_key>
+  run_key TEXT NOT NULL,
+  line_id TEXT,
+  spec TEXT NOT NULL,
+  spec_hash TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'open',   -- open|closed
+  created_at TEXT NOT NULL, closed_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_jobs_run ON jobs(run_key);
+CREATE TABLE IF NOT EXISTS reconciliations (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  job_id TEXT NOT NULL,
+  run_key TEXT NOT NULL,
+  kind TEXT NOT NULL,           -- coverage|aggregation|provenance
+  status TEXT NOT NULL,         -- pass|fail
+  expected TEXT, actual TEXT,
+  note TEXT, ts TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_recon_job ON reconciliations(job_id);
 `;
 
 export class LabRegistry {
@@ -578,6 +667,7 @@ export class LabRegistry {
 		add("runs", "hypothesis_id", "hypothesis_id TEXT");
 		add("dispatches", "parent_stage", "parent_stage TEXT");
 		add("council_messages", "severity", "severity TEXT");
+		add("runs", "tier", "tier TEXT NOT NULL DEFAULT 'exploratory'");
 	}
 
 	close(): void {
@@ -663,11 +753,13 @@ export class LabRegistry {
 		const runKey = `${input.lineId}-${String(seq).padStart(3, "0")}`;
 		const configFp = input.config !== undefined ? shortHash(stableStringify(input.config)) : null;
 		const endpointFp = input.endpoint ? shortHash(input.endpoint) : null;
+		// 受控分层：LAB_TIER=controlled 登记为受控 run，完成门禁要求受控作业对账通过
+		const tier = input.tier ?? (process.env.LAB_TIER === "controlled" ? "controlled" : "exploratory");
 		this.db
 			.prepare(
 				`INSERT INTO runs (run_key, line_id, title, stage, model, endpoint, endpoint_fingerprint,
-                           config_fingerprint, status, note, hypothesis_id, started_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'running', ?, ?, ?)`,
+                       config_fingerprint, status, note, hypothesis_id, tier, started_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'running', ?, ?, ?, ?)`,
 			)
 			.run(
 				runKey,
@@ -680,6 +772,7 @@ export class LabRegistry {
 				configFp,
 				input.note ?? null,
 				input.hypothesisId ?? null,
+				tier,
 				nowIso(),
 			);
 		mkdirSync(this.runDir(runKey), { recursive: true });
@@ -987,7 +1080,8 @@ export class LabRegistry {
 		if (!input.statement?.trim()) throw new Error("假设陈述不能为空");
 		if (!input.prediction?.trim()) throw new Error("假设必须给出预测（若成立，哪个指标变化多少）");
 		if (!input.discriminator?.trim()) throw new Error("假设必须给出判别条件（哪个观测能区分此假设与备择解释）");
-		if (!input.provenance?.trim()) throw new Error("假设必须注明来源（claim_conflict|residual|cross_line|saturation|human）");
+		if (!input.provenance?.trim())
+			throw new Error("假设必须注明来源（claim_conflict|residual|cross_line|saturation|human）");
 		const id = this.nextSeqId("H", "hypotheses", 4);
 		this.db
 			.prepare(
@@ -1023,9 +1117,7 @@ export class LabRegistry {
 		return this.db.prepare(`SELECT * FROM hypotheses WHERE id = ?`).get(id) as unknown as HypothesisRow | undefined;
 	}
 
-	listHypotheses(
-		filter: { lineId?: string; status?: string; limit?: number } = {},
-	): HypothesisRow[] {
+	listHypotheses(filter: { lineId?: string; status?: string; limit?: number } = {}): HypothesisRow[] {
 		const conds: string[] = [];
 		const params: (string | number)[] = [];
 		if (filter.lineId) {
@@ -1128,6 +1220,11 @@ export class LabRegistry {
 			if (!run) throw new Error(`run 不存在: ${opts.runKey}`);
 			if (run.verification !== "verified") {
 				throw new Error(`run ${opts.runKey} 的复核状态为 ${run.verification ?? "未复核"}，不能作为支撑证据`);
+			}
+			if (run.tier !== "controlled") {
+				throw new Error(
+					`run ${opts.runKey} 的 tier 为 ${run.tier ?? "exploratory"}，supported 判定必须以 controlled run 为支撑（exploratory run 是探索数据，升级为 controlled 需声明作业重跑）`,
+				);
 			}
 		}
 		this.db
@@ -1294,7 +1391,11 @@ export class LabRegistry {
 				nowIso(),
 				id,
 			);
-		this.act("evaluator.audit", { lineId: ev.line_id ?? undefined }, `${id} noise=${patch.noiseFloor ? "set" : "-"} miss=${patch.missRate ?? "-"}`);
+		this.act(
+			"evaluator.audit",
+			{ lineId: ev.line_id ?? undefined },
+			`${id} noise=${patch.noiseFloor ? "set" : "-"} miss=${patch.missRate ?? "-"}`,
+		);
 		return this.getEvaluator(id)!;
 	}
 
@@ -1309,7 +1410,9 @@ export class LabRegistry {
 		const id = input.id ?? this.nextSeqId("AN", "anchors", 3);
 		if (this.getAnchor(id)) throw new Error(`锚已存在: ${id}`);
 		this.db
-			.prepare(`INSERT INTO anchors (id, kind, strength, definition_path, sealing_level, note) VALUES (?, ?, ?, ?, ?, ?)`)
+			.prepare(
+				`INSERT INTO anchors (id, kind, strength, definition_path, sealing_level, note) VALUES (?, ?, ?, ?, ?, ?)`,
+			)
 			.run(
 				id,
 				input.kind,
@@ -1367,9 +1470,7 @@ export class LabRegistry {
 		id: number,
 		patch: { status?: string; exitCode?: number | null; pid?: number | null; summary?: string },
 	): void {
-		const row = this.db.prepare(`SELECT * FROM dispatches WHERE id = ?`).get(id) as
-			| { status: string }
-			| undefined;
+		const row = this.db.prepare(`SELECT * FROM dispatches WHERE id = ?`).get(id) as { status: string } | undefined;
 		if (!row) throw new Error(`派发记录不存在: D${id}`);
 		const status = patch.status ?? row.status;
 		const terminal = ["completed", "failed", "gate_blocked", "gateway_unreachable", "stale"].includes(status);
@@ -1467,13 +1568,15 @@ export class LabRegistry {
 			const existing = this.db
 				.prepare(`SELECT id FROM councils WHERE run_key = ? AND status = 'open'`)
 				.get(opts.runKey) as unknown as { id: string } | undefined;
-			if (existing) throw new Error(`run ${opts.runKey} 已有进行中的 council: ${existing.id}（先裁决或关闭再开新的）`);
+			if (existing)
+				throw new Error(`run ${opts.runKey} 已有进行中的 council: ${existing.id}（先裁决或关闭再开新的）`);
 		}
 		if (opts.lineId) {
 			const existing = this.db
 				.prepare(`SELECT id FROM councils WHERE line_id = ? AND status = 'open'`)
 				.get(opts.lineId) as unknown as { id: string } | undefined;
-			if (existing) throw new Error(`实验线 ${opts.lineId} 已有进行中的 council: ${existing.id}（先裁决或关闭再开新的）`);
+			if (existing)
+				throw new Error(`实验线 ${opts.lineId} 已有进行中的 council: ${existing.id}（先裁决或关闭再开新的）`);
 		}
 		let id: string;
 		if (opts.runKey) {
@@ -1543,8 +1646,10 @@ export class LabRegistry {
 	}): number {
 		const council = this.getCouncil(opts.councilId);
 		if (!council) throw new Error(`council 不存在: ${opts.councilId}`);
-		if (council.status !== "open") throw new Error(`council ${opts.councilId} 已关闭（${council.status}），不能再发言`);
-		if (!Number.isInteger(opts.round) || opts.round < 1) throw new Error(`round 非法: ${opts.round}（轮次从 1 开始）`);
+		if (council.status !== "open")
+			throw new Error(`council ${opts.councilId} 已关闭（${council.status}），不能再发言`);
+		if (!Number.isInteger(opts.round) || opts.round < 1)
+			throw new Error(`round 非法: ${opts.round}（轮次从 1 开始）`);
 		if (opts.round > council.max_rounds) {
 			throw new Error(`round ${opts.round} 超出 council ${opts.councilId} 的轮次上限 ${council.max_rounds}`);
 		}
@@ -1579,7 +1684,8 @@ export class LabRegistry {
 	): CouncilRow {
 		const council = this.getCouncil(id);
 		if (!council) throw new Error(`council 不存在: ${id}`);
-		if (council.status !== "open") throw new Error(`council ${id} 已关闭（${council.status}），裁决只能从 open 状态做出`);
+		if (council.status !== "open")
+			throw new Error(`council ${id} 已关闭（${council.status}），裁决只能从 open 状态做出`);
 		this.db
 			.prepare(
 				`UPDATE councils SET status = ?, verdict = ?, verdict_note = ?, verdict_refs = ?, closed_at = ? WHERE id = ?`,
@@ -1599,6 +1705,245 @@ export class LabRegistry {
 		if (council.status !== "open") throw new Error(`council ${id} 已关闭（${council.status}），无法推进轮次`);
 		this.db.prepare(`UPDATE councils SET round = round + 1 WHERE id = ?`).run(id);
 		return this.getCouncil(id)!;
+	}
+
+	// ---------- 受控作业：目录（catalog）、作业声明（jobs）与对账账本（reconciliations）----------
+
+	/** 项目根：runsRoot 即 <project>/runs，dataset/eval 的 ref 按项目相对位置解析到此处 */
+	private projectRoot(): string {
+		return dirname(this.runsRoot);
+	}
+
+	/** 登记目录条目：instrument 指纹锚定 {ref, model}，dataset/eval 锚定文件内容 sha256。
+	 *  同 id 同指纹幂等返回现有条目；同 id 异指纹抛错——目录条目不可变 */
+	addCatalogEntry(input: {
+		id: string;
+		kind: "instrument" | "dataset" | "eval";
+		ref: string;
+		model?: string;
+		meta?: Record<string, unknown>;
+	}): CatalogEntryRow {
+		if (!["instrument", "dataset", "eval"].includes(input.kind)) {
+			throw new Error(`目录条目 kind 非法: ${input.kind}（只允许 instrument|dataset|eval）`);
+		}
+		let fingerprint: string;
+		if (input.kind === "instrument") {
+			fingerprint = shortHash(stableStringify({ ref: input.ref, model: input.model ?? null }));
+		} else {
+			const abs = join(this.projectRoot(), input.ref);
+			if (!existsSync(abs)) {
+				throw new Error(`目录条目引用的文件不存在: ${input.ref}（期望位置 ${abs}）`);
+			}
+			fingerprint = sha256File(abs);
+		}
+		const existing = this.getCatalogEntry(input.id);
+		if (existing) {
+			if (existing.fingerprint === fingerprint) return existing;
+			throw new Error(
+				`目录条目不可变: ${input.id} 已存在且指纹不同（现有 ${existing.fingerprint}，本次 ${fingerprint}）。内容变化应登记新的目录条目`,
+			);
+		}
+		this.db
+			.prepare(
+				`INSERT INTO catalog (id, kind, ref, fingerprint, model, meta, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+			)
+			.run(
+				input.id,
+				input.kind,
+				input.ref,
+				fingerprint,
+				input.model ?? null,
+				input.meta === undefined ? null : JSON.stringify(input.meta),
+				nowIso(),
+			);
+		this.act("catalog.add", {}, `${input.id} ${input.kind} fp=${fingerprint.slice(0, 12)}`);
+		return this.getCatalogEntry(input.id)!;
+	}
+
+	getCatalogEntry(id: string): CatalogEntryRow | undefined {
+		return this.db.prepare(`SELECT * FROM catalog WHERE id = ?`).get(id) as unknown as CatalogEntryRow | undefined;
+	}
+
+	listCatalog(kind?: string): CatalogEntryRow[] {
+		if (kind) {
+			return this.db
+				.prepare(`SELECT * FROM catalog WHERE kind = ? ORDER BY id`)
+				.all(kind) as unknown as CatalogEntryRow[];
+		}
+		return this.db.prepare(`SELECT * FROM catalog ORDER BY id`).all() as unknown as CatalogEntryRow[];
+	}
+
+	/** 声明受控作业：run 必须是 controlled tier；同 run 已有 open 作业时先 close 再声明。
+	 *  规格校验通过后落账并写入 job.json 工件（kind=job），spec_hash 按稳定序列化计算 */
+	declareJob(runKey: string, spec: JobSpecInput): JobRow {
+		const run = this.getRun(runKey);
+		if (!run) throw new Error(`run 不存在: ${runKey}`);
+		if (run.tier !== "controlled") {
+			throw new Error(
+				`run ${runKey} 的 tier 为 ${run.tier ?? "exploratory"}，受控作业只能声明在 controlled run 上（登记 run 前设置 LAB_TIER=controlled）`,
+			);
+		}
+		const open = this.db
+			.prepare(`SELECT id FROM jobs WHERE run_key = ? AND status = 'open'`)
+			.get(runKey) as unknown as { id: string } | undefined;
+		if (!Array.isArray(spec.populations) || spec.populations.length === 0) {
+			throw new Error("作业规格必须给出至少一个 population（populations 不能为空）");
+		}
+		for (const p of spec.populations) {
+			if (!Array.isArray(p.members) || p.members.length === 0) {
+				throw new Error(`population ${p.id} 的 members 不能为空`);
+			}
+		}
+		for (const inst of spec.instruments ?? []) {
+			const entry = this.getCatalogEntry(inst.catalog_id);
+			if (!entry) throw new Error(`仪器引用的目录条目不存在: ${inst.catalog_id}（先 addCatalogEntry 登记）`);
+			if (entry.kind !== "instrument") {
+				throw new Error(`目录条目 ${inst.catalog_id} 的 kind 为 ${entry.kind}，仪器必须引用 instrument 条目`);
+			}
+		}
+		for (const d of spec.data ?? []) {
+			const entry = this.getCatalogEntry(d.catalog_id);
+			if (!entry) throw new Error(`数据引用的目录条目不存在: ${d.catalog_id}（先 addCatalogEntry 登记）`);
+			if (entry.kind !== "dataset" && entry.kind !== "eval") {
+				throw new Error(`目录条目 ${d.catalog_id} 的 kind 为 ${entry.kind}，数据必须引用 dataset 或 eval 条目`);
+			}
+		}
+		if (spec.aggregate?.stat !== "mean") {
+			throw new Error(`聚合统计暂只支持 mean（收到 ${spec.aggregate?.stat ?? "缺失"}）`);
+		}
+		if (open) throw new Error(`run ${runKey} 已有进行中的作业 ${open.id}（先 closeJob 关闭后再声明新作业）`);
+		const specHash = shortHash(stableStringify(spec));
+		// 同 run 关闭旧作业后可再次声明：id 沿用 council 的序号去重惯例
+		let id = `job-${runKey}`;
+		if (this.getJob(id)) {
+			const row = this.db
+				.prepare(`SELECT COUNT(*) AS n FROM jobs WHERE id LIKE ?`)
+				.get(`job-${runKey}-%`) as unknown as { n: number };
+			id = `job-${runKey}-${String(Number(row.n) + 2).padStart(3, "0")}`;
+		}
+		this.db
+			.prepare(
+				`INSERT INTO jobs (id, run_key, line_id, spec, spec_hash, status, created_at) VALUES (?, ?, ?, ?, ?, 'open', ?)`,
+			)
+			.run(id, runKey, run.line_id ?? null, stableStringify(spec), specHash, nowIso());
+		this.attachJsonArtifact(runKey, "job.json", spec, "job");
+		this.act("job.declare", { lineId: run.line_id, runKey }, `${id} hash=${specHash.slice(0, 12)}`);
+		return this.getJob(id)!;
+	}
+
+	/** 关闭作业：只允许 open→closed；closed 之后同 run 可声明新作业 */
+	closeJob(id: string): JobRow {
+		const job = this.getJob(id);
+		if (!job) throw new Error(`作业不存在: ${id}`);
+		if (job.status !== "open") throw new Error(`作业 ${id} 已关闭（${job.status}），只能从 open 状态关闭`);
+		this.db.prepare(`UPDATE jobs SET status = 'closed', closed_at = ? WHERE id = ?`).run(nowIso(), id);
+		this.act("job.close", { lineId: job.line_id ?? undefined, runKey: job.run_key }, id);
+		return this.getJob(id)!;
+	}
+
+	getJob(id: string): JobRow | undefined {
+		return this.db.prepare(`SELECT * FROM jobs WHERE id = ?`).get(id) as unknown as JobRow | undefined;
+	}
+
+	/** 该 run 最新一条作业（含 closed），完成门禁据此判断 */
+	getJobByRun(runKey: string): JobRow | undefined {
+		return this.db
+			.prepare(`SELECT * FROM jobs WHERE run_key = ? ORDER BY created_at DESC, id DESC LIMIT 1`)
+			.get(runKey) as unknown as JobRow | undefined;
+	}
+
+	listJobs(filter: { runKey?: string; status?: string } = {}): JobRow[] {
+		const conds: string[] = [];
+		const params: string[] = [];
+		if (filter.runKey) {
+			conds.push("run_key = ?");
+			params.push(filter.runKey);
+		}
+		if (filter.status) {
+			conds.push("status = ?");
+			params.push(filter.status);
+		}
+		const where = conds.length ? `WHERE ${conds.join(" AND ")}` : "";
+		return this.db
+			.prepare(`SELECT * FROM jobs ${where} ORDER BY created_at, id`)
+			.all(...params) as unknown as JobRow[];
+	}
+
+	/** 对账落账：expected/actual 按稳定序列化存 TEXT，可重复执行，旧记录保留为历史 */
+	addReconciliation(input: {
+		jobId: string;
+		runKey: string;
+		kind: "coverage" | "aggregation" | "provenance";
+		status: "pass" | "fail";
+		expected?: unknown;
+		actual?: unknown;
+		note?: string;
+	}): number {
+		const job = this.getJob(input.jobId);
+		if (!job) throw new Error(`作业不存在: ${input.jobId}`);
+		if (!["coverage", "aggregation", "provenance"].includes(input.kind)) {
+			throw new Error(`对账 kind 非法: ${input.kind}（只允许 coverage|aggregation|provenance）`);
+		}
+		if (!["pass", "fail"].includes(input.status)) {
+			throw new Error(`对账 status 非法: ${input.status}（只允许 pass|fail）`);
+		}
+		const r = this.db
+			.prepare(
+				`INSERT INTO reconciliations (job_id, run_key, kind, status, expected, actual, note, ts) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+			)
+			.run(
+				input.jobId,
+				input.runKey,
+				input.kind,
+				input.status,
+				input.expected === undefined ? null : stableStringify(input.expected),
+				input.actual === undefined ? null : stableStringify(input.actual),
+				input.note ?? null,
+				nowIso(),
+			);
+		this.act(
+			"job.reconcile",
+			{ runKey: input.runKey },
+			`${input.jobId} ${input.kind} ${input.status}${input.note ? `: ${input.note.slice(0, 80)}` : ""}`,
+		);
+		return Number(r.lastInsertRowid);
+	}
+
+	/** 每个 kind 取 id 最大的一条：对账可重复执行，门禁只看最新判定 */
+	latestReconciliations(jobId: string): ReconciliationRow[] {
+		const rows = this.db
+			.prepare(`SELECT * FROM reconciliations WHERE job_id = ? ORDER BY id`)
+			.all(jobId) as unknown as ReconciliationRow[];
+		const latest = new Map<string, ReconciliationRow>();
+		for (const row of rows) latest.set(row.kind, row);
+		return [...latest.values()];
+	}
+
+	listReconciliations(
+		filter: { jobId?: string; runKey?: string; kind?: string; status?: string } = {},
+	): ReconciliationRow[] {
+		const conds: string[] = [];
+		const params: string[] = [];
+		if (filter.jobId) {
+			conds.push("job_id = ?");
+			params.push(filter.jobId);
+		}
+		if (filter.runKey) {
+			conds.push("run_key = ?");
+			params.push(filter.runKey);
+		}
+		if (filter.kind) {
+			conds.push("kind = ?");
+			params.push(filter.kind);
+		}
+		if (filter.status) {
+			conds.push("status = ?");
+			params.push(filter.status);
+		}
+		const where = conds.length ? `WHERE ${conds.join(" AND ")}` : "";
+		return this.db
+			.prepare(`SELECT * FROM reconciliations ${where} ORDER BY id`)
+			.all(...params) as unknown as ReconciliationRow[];
 	}
 
 	// ---------- 执行锁：同一实验线同时只允许一个进程写入 ----------

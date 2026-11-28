@@ -1,8 +1,8 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { compareLines } from "./compare.ts";
 import type { AnchorRow, EvaluatorRow, HypothesisRow, LabRegistry } from "./store.ts";
 import { HYPOTHESIS_TRANSITIONS } from "./store.ts";
-import { compareLines } from "./compare.ts";
 
 /** 假设状态机（与账本保持单一来源，这里再导出供工具层引用） */
 export const HYPOTHESIS_STATUSES = Object.keys(HYPOTHESIS_TRANSITIONS);
@@ -67,7 +67,9 @@ function conflictSignals(reg: LabRegistry, max: number): Signal[] {
 		} catch {
 			continue;
 		}
-		const cmpMetric = cmp.metricComparisons.find((c) => c.metric === `${check.metric}@-`)?.metric.startsWith(check.metric)
+		const cmpMetric = cmp.metricComparisons
+			.find((c) => c.metric === `${check.metric}@-`)
+			?.metric.startsWith(check.metric)
 			? cmp.metricComparisons.find((c) => c.metric === `${check.metric}@-`)
 			: cmp.metricComparisons.find((c) => c.metric.startsWith(`${check.metric}@`));
 		if (!cmpMetric || cmpMetric.valuesA.length < 2) continue;
@@ -109,7 +111,10 @@ function residualSignals(reg: LabRegistry, opts: Required<Pick<SignalOptions, "c
 				out.push({
 					kind: "residual",
 					line_id: line.id,
-					evidence_refs: values.slice(0, 3).map((_, i) => runs[i]?.run_key ?? "").filter(Boolean),
+					evidence_refs: values
+						.slice(0, 3)
+						.map((_, i) => runs[i]?.run_key ?? "")
+						.filter(Boolean),
 					summary: `线 ${line.id} 的指标 ${name} 在相同配置下变异系数 ${cv.toFixed(2)}，方差无配置解释，值得假设存在未记录的变量`,
 				});
 			}
@@ -124,7 +129,10 @@ function crossLineSignals(reg: LabRegistry, max: number): Signal[] {
 	// 兄弟关系：共享 parent_line 或同属顶层；只对同一指标族的两两比较
 	for (let i = 0; i < lines.length && out.length < max; i++) {
 		for (let j = i + 1; j < lines.length && out.length < max; j++) {
-			const related = lines[i].parent_line === lines[j].parent_line || lines[i].parent_line === lines[j].id || lines[j].parent_line === lines[i].id;
+			const related =
+				lines[i].parent_line === lines[j].parent_line ||
+				lines[i].parent_line === lines[j].id ||
+				lines[j].parent_line === lines[i].id;
 			if (!related) continue;
 			let cmp;
 			try {
@@ -291,11 +299,14 @@ function lineQualityQuantile(reg: LabRegistry, lineId?: string): number {
 	const key = `${primary.name}@${(primary as unknown as { endpoint?: string }).endpoint ?? "-"}`;
 	const latestPerLine = new Map<string, number>();
 	for (const line of reg.listLines()) {
-		const vr = reg.listRuns(line.id).filter((r) => r.verification === "verified").at(-1);
+		const vr = reg
+			.listRuns(line.id)
+			.filter((r) => r.verification === "verified")
+			.at(-1);
 		if (!vr) continue;
-		const ms = reg.listMetrics({ runKey: vr.run_key }).filter(
-			(m) => `${m.name}@${(m as unknown as { endpoint?: string }).endpoint ?? "-"}` === key,
-		);
+		const ms = reg
+			.listMetrics({ runKey: vr.run_key })
+			.filter((m) => `${m.name}@${(m as unknown as { endpoint?: string }).endpoint ?? "-"}` === key);
 		if (ms.length > 0) latestPerLine.set(line.id, ms[0].value);
 	}
 	if (latestPerLine.size <= 1) return 0.5;
@@ -330,8 +341,7 @@ export function rankHypothesis(reg: LabRegistry, h: HypothesisRow): RankComponen
 	if (!noise.defaulted && h.expected_gain !== undefined && h.expected_gain !== null) {
 		learnability = Math.min(1, Math.max(0, h.expected_gain / (2 * noise.sd)));
 	}
-	const score =
-		sigmoid(10 * (q - 0.5)) * (1 / (1 + children)) * anchor.strength * novelty * learnability;
+	const score = sigmoid(10 * (q - 0.5)) * (1 / (1 + children)) * anchor.strength * novelty * learnability;
 	return {
 		q,
 		children,

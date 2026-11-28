@@ -1,5 +1,6 @@
 import { join } from "node:path";
 import { runPythonScript } from "./eval.ts";
+import { withInstrumentProxy } from "./instrument-proxy.ts";
 import { currentScriptHash, loadSnapshot, snapshotScriptPath } from "./snapshot.ts";
 import type { LabRegistry } from "./store.ts";
 
@@ -78,11 +79,16 @@ export async function verifyRun(
 	const snapshotScript = snapshotScriptPath(join(registry.runsRoot, runKey));
 	const scriptToRun = snapshotScript ?? spec.script;
 
-	const rerun = await runPythonScript(scriptToRun, spec.args ?? [], {
-		timeoutMs: (spec.timeoutSec ?? 1800) * 1000,
-		logDir: join(registry.runsRoot, runKey, "verify"),
-		cwd,
-	});
+	// 复核重跑与执行期共用同一份受控环境（withInstrumentProxy）：controlled 作业按
+	// spec + catalog 重建仪器代理，exploratory 只注入 run 标识——复核与执行看到的约束一致
+	const rerun = await withInstrumentProxy(registry, runKey, (env) =>
+		runPythonScript(scriptToRun, spec.args ?? [], {
+			timeoutMs: (spec.timeoutSec ?? 1800) * 1000,
+			logDir: join(registry.runsRoot, runKey, "verify"),
+			cwd,
+			env,
+		}),
+	);
 	if (!rerun.ok) {
 		const note = `复核重跑失败（${rerun.reason}，exit=${rerun.exitCode}）：指标可信度存疑，需排查后重新验证。日志 ${rerun.logRelPath}`;
 		registry.setVerification(runKey, "mismatch", note);

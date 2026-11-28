@@ -1,0 +1,180 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1240" height="1240" viewBox="0 0 1240 1240" font-family="-apple-system, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif">
+  <defs>
+    <marker id="m-grey" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#59636e"/>
+    </marker>
+    <marker id="m-dark" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#1f2328"/>
+    </marker>
+    <marker id="m-blue" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#0969da"/>
+    </marker>
+    <marker id="m-orange" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#bc4c00"/>
+    </marker>
+    <marker id="m-green" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#1a7f37"/>
+    </marker>
+  </defs>
+
+  <rect x="0" y="0" width="1240" height="1240" fill="#ffffff"/>
+
+  <!-- Title -->
+  <text x="620" y="46" text-anchor="middle" font-size="20" font-weight="bold" fill="#1f2328">LabPi Controlled-Job Architecture</text>
+  <text x="620" y="72" text-anchor="middle" font-size="12" fill="#59636e">declared jobs · instrument isolation · reconciled completion</text>
+
+  <!-- ================= PANEL 1 : EXISTING ARCHITECTURE ================= -->
+  <rect x="24" y="104" width="324" height="1036" rx="10" fill="#f6f8fa" stroke="#d0d7de" stroke-width="1.5"/>
+  <text x="44" y="136" font-size="13" font-weight="bold" fill="#1f2328" letter-spacing="1">EXISTING ARCHITECTURE</text>
+  <line x1="44" y1="152" x2="328" y2="152" stroke="#d0d7de" stroke-width="1"/>
+
+  <!-- Node: skill -->
+  <rect x="54" y="176" width="264" height="64" rx="8" fill="#ffffff" stroke="#0969da" stroke-width="1.5"/>
+  <text x="186" y="204" text-anchor="middle" font-size="14" font-weight="bold" fill="#1f2328">skill <tspan font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" fill="#0969da">labpi.mjs</tspan></text>
+  <text x="186" y="226" text-anchor="middle" font-size="11" fill="#59636e">agent skill entry point</text>
+
+  <line x1="186" y1="240" x2="186" y2="290" stroke="#59636e" stroke-width="1.5" marker-end="url(#m-grey)"/>
+  <text x="198" y="270" font-size="10" fill="#59636e">invokes</text>
+
+  <!-- Node: headless pi runtime -->
+  <rect x="54" y="296" width="264" height="132" rx="8" fill="#ffffff" stroke="#0969da" stroke-width="1.5"/>
+  <text x="186" y="322" text-anchor="middle" font-size="14" font-weight="bold" fill="#0969da">headless pi runtime</text>
+  <rect x="69" y="338" width="62" height="24" rx="6" fill="#f6f8fa" stroke="#d0d7de"/>
+  <text x="100" y="354" text-anchor="middle" font-size="10.5" fill="#1f2328">gates</text>
+  <rect x="139" y="338" width="86" height="24" rx="6" fill="#f6f8fa" stroke="#d0d7de"/>
+  <text x="182" y="354" text-anchor="middle" font-size="10.5" fill="#1f2328">state card</text>
+  <rect x="233" y="338" width="70" height="24" rx="6" fill="#f6f8fa" stroke="#d0d7de"/>
+  <text x="268" y="354" text-anchor="middle" font-size="10.5" fill="#1f2328">39 tools</text>
+  <text x="186" y="386" text-anchor="middle" font-size="9.5" fill="#59636e" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">lab_register_run · lab_verify_run · …</text>
+  <text x="186" y="406" text-anchor="middle" font-size="9.5" fill="#59636e" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">lab_council_verdict · lab_compare_lines</text>
+
+  <line x1="186" y1="428" x2="186" y2="478" stroke="#59636e" stroke-width="1.5" marker-end="url(#m-grey)"/>
+  <text x="198" y="458" font-size="10" fill="#59636e">reads / writes</text>
+
+  <!-- Node: lab ledger -->
+  <rect x="44" y="484" width="284" height="268" rx="8" fill="#ffffff" stroke="#59636e" stroke-width="1.5"/>
+  <text x="186" y="512" text-anchor="middle" font-size="14" font-weight="bold" fill="#1f2328">lab ledger</text>
+  <text x="186" y="532" text-anchor="middle" font-size="11" fill="#59636e" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">runs/lab.db</text>
+  <text x="186" y="552" text-anchor="middle" font-size="10.5" fill="#59636e">SQLite · 16 tables</text>
+  <line x1="60" y1="566" x2="312" y2="566" stroke="#d0d7de" stroke-width="1"/>
+  <text x="186" y="588" text-anchor="middle" font-size="9.5" fill="#1f2328" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">lines · runs · metrics · artifacts</text>
+  <text x="186" y="608" text-anchor="middle" font-size="9.5" fill="#1f2328" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">claims · workers · line_locks · activity</text>
+  <text x="186" y="628" text-anchor="middle" font-size="9.5" fill="#1f2328" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">hypotheses · novelty_checks · questions</text>
+  <text x="186" y="648" text-anchor="middle" font-size="9.5" fill="#1f2328" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">evaluators · anchors · dispatches · councils</text>
+  <text x="186" y="668" text-anchor="middle" font-size="9.5" fill="#1f2328" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">council_messages</text>
+  <rect x="56" y="690" width="260" height="42" rx="6" fill="#ffffff" stroke="#bc4c00" stroke-dasharray="4,3"/>
+  <text x="186" y="707" text-anchor="middle" font-size="10.5" font-weight="bold" fill="#bc4c00">new tables (this layer)</text>
+  <text x="186" y="724" text-anchor="middle" font-size="9.5" fill="#bc4c00" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">jobs · catalog · reconciliations</text>
+
+  <!-- Note card -->
+  <rect x="54" y="800" width="264" height="76" rx="8" fill="#ffffff" stroke="#d0d7de" stroke-dasharray="5,4"/>
+  <text x="186" y="830" text-anchor="middle" font-size="11" fill="#1f2328">baseline layer stays unchanged</text>
+  <text x="186" y="852" text-anchor="middle" font-size="11" fill="#59636e">controlled layer composes on top</text>
+
+  <!-- Lifecycle card -->
+  <rect x="54" y="920" width="264" height="120" rx="8" fill="#ffffff" stroke="#d0d7de"/>
+  <text x="186" y="946" text-anchor="middle" font-size="11" font-weight="bold" fill="#1f2328">run lifecycle (gated)</text>
+  <text x="186" y="970" text-anchor="middle" font-size="10" fill="#59636e" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">lab_register_run</text>
+  <text x="186" y="988" text-anchor="middle" font-size="10" fill="#59636e" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">→ lab_eval_run_python</text>
+  <text x="186" y="1006" text-anchor="middle" font-size="10" fill="#59636e" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">→ lab_record_metric</text>
+  <text x="186" y="1024" text-anchor="middle" font-size="10" fill="#59636e" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">→ lab_verify_run → completed</text>
+
+  <!-- ================= PANEL 2 : CONTROLLED-JOB LAYER ================= -->
+  <rect x="496" y="104" width="720" height="1036" rx="10" fill="#f6f8fa" stroke="#d0d7de" stroke-width="1.5"/>
+  <text x="516" y="136" font-size="13" font-weight="bold" fill="#1f2328" letter-spacing="1">CONTROLLED-JOB LAYER</text>
+  <rect x="700" y="120" width="46" height="22" rx="4" fill="#bc4c00"/>
+  <text x="723" y="135" text-anchor="middle" font-size="10" font-weight="bold" fill="#ffffff">NEW</text>
+  <line x1="516" y1="152" x2="1196" y2="152" stroke="#d0d7de" stroke-width="1"/>
+
+  <!-- Node: lab_job_declare -->
+  <rect x="616" y="176" width="480" height="84" rx="8" fill="#ffffff" stroke="#8250df" stroke-width="1.5"/>
+  <text x="856" y="206" text-anchor="middle" font-size="14" font-weight="bold" fill="#8250df" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">lab_job_declare</text>
+  <text x="856" y="230" text-anchor="middle" font-size="11" fill="#59636e">populations · instruments · params · aggregate</text>
+
+  <line x1="856" y1="260" x2="856" y2="306" stroke="#59636e" stroke-width="1.5" marker-end="url(#m-grey)"/>
+  <text x="868" y="288" font-size="10.5" fill="#59636e" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">spec_hash → jobs table</text>
+
+  <!-- Node: lab_eval_run_python -->
+  <rect x="616" y="312" width="480" height="84" rx="8" fill="#ffffff" stroke="#0969da" stroke-width="1.5"/>
+  <text x="856" y="342" text-anchor="middle" font-size="14" font-weight="bold" fill="#0969da" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">lab_eval_run_python</text>
+  <text x="856" y="366" text-anchor="middle" font-size="11" fill="#59636e">on controlled run</text>
+
+  <!-- spawn arrow into python box -->
+  <line x1="656" y1="396" x2="656" y2="464" stroke="#59636e" stroke-width="1.5" marker-end="url(#m-grey)"/>
+  <text x="668" y="420" font-size="10.5" fill="#59636e">spawn with env:</text>
+  <text x="668" y="438" font-size="10" fill="#59636e" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">LAB_INSTRUMENT_BASE_URL / TOKEN</text>
+
+  <!-- Row: python script -> proxy -->
+  <rect x="536" y="470" width="240" height="112" rx="8" fill="#ffffff" stroke="#59636e" stroke-width="1.5"/>
+  <text x="656" y="500" text-anchor="middle" font-size="13.5" font-weight="bold" fill="#1f2328">Python script</text>
+  <text x="656" y="522" text-anchor="middle" font-size="10.5" fill="#59636e">analysis worker</text>
+  <text x="656" y="542" text-anchor="middle" font-size="10.5" fill="#59636e">spawned per controlled run</text>
+
+  <line x1="776" y1="526" x2="870" y2="526" stroke="#1f2328" stroke-width="1.5" marker-end="url(#m-dark)"/>
+  <text x="823" y="514" text-anchor="middle" font-size="10.5" font-weight="bold" fill="#1f2328">HTTP</text>
+
+  <rect x="876" y="452" width="320" height="148" rx="8" fill="#ffffff" stroke="#bc4c00" stroke-width="1.5"/>
+  <text x="1010" y="480" text-anchor="middle" font-size="13.5" font-weight="bold" fill="#bc4c00">instrument proxy</text>
+  <rect x="1092" y="464" width="86" height="22" rx="5" fill="#ffffff" stroke="#bc4c00"/>
+  <text x="1135" y="479" text-anchor="middle" font-size="9.5" fill="#bc4c00" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">127.0.0.1</text>
+  <text x="896" y="510" font-size="11" fill="#cf222e">deny undeclared instruments → 403</text>
+  <text x="896" y="534" font-size="11" fill="#bc4c00">forward → catalog.ref</text>
+  <text x="896" y="558" font-size="11" fill="#59636e">JSONL per call:</text>
+  <text x="896" y="578" font-size="9.5" fill="#59636e" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">declared · response · model</text>
+
+  <!-- proxy -> reconciliations -->
+  <line x1="1036" y1="600" x2="1036" y2="650" stroke="#59636e" stroke-width="1.5" marker-end="url(#m-grey)"/>
+
+  <!-- Node: reconciliations -->
+  <rect x="616" y="656" width="480" height="84" rx="8" fill="#ffffff" stroke="#bc4c00" stroke-width="1.5"/>
+  <text x="856" y="686" text-anchor="middle" font-size="14" font-weight="bold" fill="#bc4c00" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">reconciliations</text>
+  <text x="856" y="710" text-anchor="middle" font-size="11.5" fill="#1f2328">coverage | aggregation | provenance</text>
+
+  <line x1="856" y1="740" x2="856" y2="790" stroke="#1a7f37" stroke-width="1.5" marker-end="url(#m-green)"/>
+  <text x="868" y="770" font-size="10.5" font-weight="bold" fill="#1a7f37">all pass → release</text>
+  <text x="868" y="788" font-size="10" fill="#cf222e">any fail → blocked</text>
+
+  <!-- Node: completion gate -->
+  <rect x="616" y="796" width="480" height="84" rx="8" fill="#ffffff" stroke="#1a7f37" stroke-width="2"/>
+  <text x="856" y="826" text-anchor="middle" font-size="14" font-weight="bold" fill="#1a7f37">completion gate</text>
+  <text x="856" y="850" text-anchor="middle" font-size="11.5" fill="#1f2328">council approved + reconciliations all pass</text>
+
+  <!-- Side card: catalog -->
+  <rect x="536" y="920" width="310" height="156" rx="8" fill="#ffffff" stroke="#bc4c00" stroke-dasharray="5,4"/>
+  <text x="556" y="948" font-size="13" font-weight="bold" fill="#bc4c00">catalog table</text>
+  <text x="556" y="976" font-size="11" fill="#1f2328">router-only registration</text>
+  <text x="556" y="998" font-size="11" fill="#1f2328">entries immutable</text>
+  <text x="556" y="1022" font-size="10" fill="#59636e" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">proxy resolves catalog.ref</text>
+  <text x="556" y="1042" font-size="10" fill="#59636e" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">→ instrument endpoint</text>
+
+  <!-- Side card: two tiers -->
+  <rect x="876" y="920" width="320" height="156" rx="8" fill="#ffffff" stroke="#8250df" stroke-dasharray="5,4"/>
+  <text x="896" y="948" font-size="13" font-weight="bold" fill="#8250df">two tiers</text>
+  <text x="896" y="976" font-size="11" fill="#1a7f37">controlled — fully protected</text>
+  <text x="896" y="998" font-size="11" fill="#cf222e">exploratory — no compare citations</text>
+  <text x="896" y="1026" font-size="10" fill="#59636e">jobs are declared into one tier</text>
+
+  <!-- Legend -->
+  <rect x="536" y="1100" width="660" height="36" rx="6" fill="#ffffff" stroke="#d0d7de"/>
+  <rect x="556" y="1113" width="10" height="10" rx="2" fill="#8250df"/>
+  <text x="572" y="1122" font-size="10.5" fill="#59636e">spec</text>
+  <rect x="640" y="1113" width="10" height="10" rx="2" fill="#0969da"/>
+  <text x="656" y="1122" font-size="10.5" fill="#59636e">runtime tool</text>
+  <rect x="770" y="1113" width="10" height="10" rx="2" fill="#bc4c00"/>
+  <text x="786" y="1122" font-size="10.5" fill="#59636e">enforcement</text>
+  <rect x="900" y="1113" width="10" height="10" rx="2" fill="#1a7f37"/>
+  <text x="916" y="1122" font-size="10.5" fill="#59636e">gate / pass</text>
+  <rect x="1020" y="1113" width="10" height="10" rx="2" fill="#cf222e"/>
+  <text x="1036" y="1122" font-size="10.5" fill="#59636e">denial</text>
+
+  <!-- ================= INTER-PANEL CONNECTORS ================= -->
+  <circle cx="496" cy="500" r="3.5" fill="#bc4c00"/>
+  <line x1="496" y1="500" x2="354" y2="500" stroke="#bc4c00" stroke-width="1.5" marker-end="url(#m-orange)"/>
+  <text x="422" y="486" text-anchor="middle" font-size="10.5" font-weight="bold" fill="#bc4c00">append rows</text>
+  <text x="422" y="514" text-anchor="middle" font-size="9.5" fill="#59636e" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">catalog · JSONL</text>
+
+  <circle cx="348" cy="838" r="3.5" fill="#0969da"/>
+  <line x1="352" y1="838" x2="490" y2="838" stroke="#0969da" stroke-width="1.5" stroke-dasharray="5,4" marker-end="url(#m-blue)"/>
+  <text x="422" y="824" text-anchor="middle" font-size="10.5" font-weight="bold" fill="#0969da">council verdict</text>
+  <text x="422" y="856" text-anchor="middle" font-size="9.5" fill="#59636e">feeds gate</text>
+</svg>

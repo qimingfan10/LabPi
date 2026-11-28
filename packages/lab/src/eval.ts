@@ -35,11 +35,19 @@ export interface PythonRunResult {
  * 以独立子进程加硬超时运行 Python 脚本。
  * stdout/stderr 全量写入日志文件工件；超时与崩溃显式返回 reason，
  * 任何失败都不会被静默吞掉。
+ * opts.env 逐键覆盖父进程环境（受控作业经 LAB_* 键注入 run 标识与仪器代理端点）；
+ * 缺省时不传 env，子进程环境与现状完全一致。
  */
 export function runPythonScript(
 	script: string,
 	args: string[],
-	opts: { timeoutMs?: number; logDir: string; pythonBin?: string; cwd?: string } = { logDir: "." },
+	opts: {
+		timeoutMs?: number;
+		logDir: string;
+		pythonBin?: string;
+		cwd?: string;
+		env?: Record<string, string>;
+	} = { logDir: "." },
 ): Promise<PythonRunResult> {
 	const timeoutMs = opts.timeoutMs ?? 1_800_000;
 	const pythonBin = opts.pythonBin ?? detectPython();
@@ -50,6 +58,7 @@ export function runPythonScript(
 		const child = spawn(pythonBin, [script, ...args], {
 			stdio: ["ignore", "pipe", "pipe"],
 			cwd: opts.cwd,
+			env: opts.env ? { ...process.env, ...opts.env } : undefined,
 		});
 		let stdout = "";
 		let stderr = "";

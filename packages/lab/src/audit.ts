@@ -1,7 +1,7 @@
 import { join } from "node:path";
 import { runPythonScript } from "./eval.ts";
-import { parseResultJson } from "./verify.ts";
 import type { EvaluatorRow, LabRegistry } from "./store.ts";
+import { parseResultJson } from "./verify.ts";
 
 /**
  * 裁判审计：改进信号的上限由裁判质量决定，这里做两件可量化的事——
@@ -64,7 +64,9 @@ export function computeNoiseFloor(
 	}
 	const m = mean(values);
 	const s = sd(values);
-	let evaluator = opts.evaluatorId ? reg.getEvaluator(opts.evaluatorId) : reg.listEvaluators({ lineId: opts.lineId })[0];
+	let evaluator = opts.evaluatorId
+		? reg.getEvaluator(opts.evaluatorId)
+		: reg.listEvaluators({ lineId: opts.lineId })[0];
 	if (!evaluator) {
 		evaluator = reg.addEvaluator({ lineId: opts.lineId, metricNames: [opts.metric] });
 	}
@@ -115,11 +117,7 @@ function numericMetrics(result: Record<string, unknown>): Map<string, number> {
 	return out;
 }
 
-function sameMetrics(
-	a: Map<string, number>,
-	b: Map<string, number>,
-	tolerance: number,
-): boolean {
+function sameMetrics(a: Map<string, number>, b: Map<string, number>, tolerance: number): boolean {
 	if (a.size !== b.size) return false;
 	for (const [k, va] of a) {
 		const vb = b.get(k);
@@ -173,9 +171,7 @@ export async function auditEvaluator(
 		}
 	}
 
-	const referenceMetrics = new Map(
-		reg.listMetrics({ runKey: run.run_key }).map((m) => [m.name, m.value]),
-	);
+	const referenceMetrics = new Map(reg.listMetrics({ runKey: run.run_key }).map((m) => [m.name, m.value]));
 	let missCount = 0;
 	const probes = spec.probes ?? [];
 	for (const probe of probes) {

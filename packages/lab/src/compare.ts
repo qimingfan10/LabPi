@@ -34,12 +34,25 @@ export function compareLines(reg: LabRegistry, lineA: string, lineB: string): Li
 	if (!a) throw new Error(`实验线不存在: ${lineA}`);
 	if (!b) throw new Error(`实验线不存在: ${lineB}`);
 
-	const runsA = reg.listRuns(lineA);
-	const runsB = reg.listRuns(lineB);
+	// exploratory 隔离：exploratory run 是探索数据，跳过不入比较并显式警告
+	const allRunsA = reg.listRuns(lineA);
+	const allRunsB = reg.listRuns(lineB);
+	const skippedA = allRunsA.filter((r) => r.tier !== "controlled").map((r) => r.run_key);
+	const skippedB = allRunsB.filter((r) => r.tier !== "controlled").map((r) => r.run_key);
+	const runsA = allRunsA.filter((r) => r.tier === "controlled");
+	const runsB = allRunsB.filter((r) => r.tier === "controlled");
 	const metricsA = reg.listMetrics({ lineId: lineA });
 	const metricsB = reg.listMetrics({ lineId: lineB });
 
 	const warnings: string[] = [];
+	if (skippedA.length > 0)
+		warnings.push(
+			`线 ${lineA} 跳过 exploratory run（${skippedA.join(", ")}）——exploratory run 是探索数据，禁止进入线级比较与判断引用`,
+		);
+	if (skippedB.length > 0)
+		warnings.push(
+			`线 ${lineB} 跳过 exploratory run（${skippedB.join(", ")}）——exploratory run 是探索数据，禁止进入线级比较与判断引用`,
+		);
 	const namesA = new Map<string, number[]>();
 	const namesB = new Map<string, number[]>();
 	for (const m of metricsA) {
@@ -97,6 +110,11 @@ export function compareScenarios(reg: LabRegistry, runA: string, runB: string): 
 	const read = (runKey: string): Map<string, number> => {
 		const run = reg.getRun(runKey);
 		if (!run) throw new Error(`run 不存在: ${runKey}`);
+		if (run.tier !== "controlled") {
+			throw new Error(
+				`run ${runKey} 的 tier 为 ${run.tier ?? "exploratory"}：exploratory run 是探索数据，禁止进入线级比较与判断引用；升级为 controlled 需声明作业重跑`,
+			);
+		}
 		const artifact = reg
 			.listArtifacts(runKey)
 			.filter((a) => a.rel_path === "results/per_scenario.json")

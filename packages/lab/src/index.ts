@@ -1,10 +1,9 @@
 export {
+	auditEvaluator,
 	computeNoiseFloor,
 	type EvaluatorAuditResult,
-	auditEvaluator,
 	type NoiseFloorResult,
 } from "./audit.ts";
-export { compareLines, compareScenarios, type LineComparison, type ScenarioComparison } from "./compare.ts";
 export {
 	type BriefCheckResult,
 	type BriefContext,
@@ -13,6 +12,7 @@ export {
 	type ProposedQuestion,
 	renderBrief,
 } from "./brief.ts";
+export { compareLines, compareScenarios, type LineComparison, type ScenarioComparison } from "./compare.ts";
 export {
 	adjudicate,
 	blockingOutstanding,
@@ -27,17 +27,33 @@ export { nowIso, shortHash, stableStringify } from "./fingerprint.ts";
 export {
 	assertTransition,
 	collectSignals,
-	hypothesisContext,
 	HYPOTHESIS_STATUSES,
+	hypothesisContext,
+	type RankComponents,
+	type Ranked,
 	rankHypotheses,
 	rankHypothesis,
-	type Ranked,
-	type RankComponents,
 	readNoiseFloor,
 	type Signal,
 	type SignalKind,
 	type SignalOptions,
 } from "./hypothesis.ts";
+export {
+	type AllowedInstrument,
+	type ProxyHandle,
+	startInstrumentProxy,
+	withInstrumentProxy,
+} from "./instrument-proxy.ts";
+export {
+	aggregationReconcile,
+	coverageReconcile,
+	jobCompletionGate,
+	provenanceReconcile,
+	type ReconResult,
+	type ReconSummary,
+	renderJobSpec,
+	runReconciliations,
+} from "./jobs.ts";
 export {
 	buildQuery,
 	checkNovelty,
@@ -94,18 +110,21 @@ export {
 	type ActivityRow,
 	type AnchorRow,
 	type ArtifactRow,
+	type CatalogEntryRow,
 	type ClaimInput,
 	type ClaimRow,
 	type CouncilMessageRow,
 	type CouncilRow,
-	type DispatchRow,
 	DEFAULT_LOCK_TTL_MS,
+	type DispatchRow,
 	type EvaluatorRow,
 	FAILURE_BREAKER_THRESHOLD,
 	type FailClass,
 	HYPOTHESIS_TRANSITIONS,
 	type HypothesisInput,
 	type HypothesisRow,
+	type JobRow,
+	type JobSpecInput,
 	LabRegistry,
 	type LineRow,
 	type LockRow,
@@ -113,6 +132,7 @@ export {
 	type MetricRow,
 	type NoveltyCheckRow,
 	type QuestionRow,
+	type ReconciliationRow,
 	type RunInput,
 	type RunRow,
 	type WorkerRow,
