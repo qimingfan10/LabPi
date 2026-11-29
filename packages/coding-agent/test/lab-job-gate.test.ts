@@ -215,6 +215,31 @@ describe("lab job gate", () => {
 			ctx,
 		);
 		const council = payload(opened) as { id: string };
+		// 裁决场构成：auditor 质疑、executor 回应、chair 确认发言入账后裁决才有效
+		process.env.LAB_ROLE = "auditor";
+		await tools.lab_council_post.execute(
+			"t",
+			{ council_id: council.id, content: "叶子覆盖与聚合是否与账本一致？", refs: run.run_key, severity: "advisory" },
+			undefined,
+			undefined,
+			ctx,
+		);
+		process.env.LAB_ROLE = "executor";
+		await tools.lab_council_post.execute(
+			"t",
+			{ council_id: council.id, content: "叶子已登记，聚合值与账本一致", refs: run.run_key },
+			undefined,
+			undefined,
+			ctx,
+		);
+		process.env.LAB_ROLE = "chair";
+		await tools.lab_council_post.execute(
+			"t",
+			{ council_id: council.id, content: "质证完整，进入裁决" },
+			undefined,
+			undefined,
+			ctx,
+		);
 		await tools.lab_council_verdict.execute(
 			"t",
 			{ council_id: council.id, verdict: "approved", note: "叶子与目标逐项对照通过", refs: run.run_key },
@@ -222,6 +247,7 @@ describe("lab job gate", () => {
 			undefined,
 			ctx,
 		);
+		delete process.env.LAB_ROLE;
 		getLabRegistry(dir).setVerification(run.run_key, "verified", "fixture 复核通过");
 
 		const complete = {

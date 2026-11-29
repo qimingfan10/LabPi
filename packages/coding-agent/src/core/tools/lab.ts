@@ -292,15 +292,42 @@ export function labBeforeToolCheck(
 			],
 			executor: ["lab_council_verdict"],
 		};
-		const denied = DENY[role];
-		if (denied?.includes(toolName)) {
+			const denied = DENY[role];
+			if (denied?.includes(toolName)) {
+				return {
+					block: true,
+					reason: `本进程角色为 ${role}：禁止调用 ${toolName}。审计员只读证据并质证，主持人只裁决，执行者不自行给出裁决。`,
+				};
+			}
+		}
+		// council 独立性门禁：发言与裁决只认进程身份。
+		// council 由 skill 的 council 子命令驱动：executor/auditor/chair 三个角色进程由驱动注入
+		// LAB_ROLE 拉起；绑定线的执行者会话（dispatch 派发，无 LAB_ROLE）无权自建质证或盖章。
+		const councilRole = process.env.LAB_ROLE;
+		if (
+			!councilRole &&
+			(toolName === "lab_council_open" || toolName === "lab_council_post" || toolName === "lab_council_verdict")
+		) {
 			return {
 				block: true,
-				reason: `本进程角色为 ${role}：禁止调用 ${toolName}。审计员只读证据并质证，主持人只裁决，执行者不自行给出裁决。`,
+				reason:
+					"council 由派发方驱动召集：executor/auditor/chair 三个角色进程由 council 子命令注入 LAB_ROLE 拉起，绑定线的执行者会话无权自建质证、代角色发言或给出裁决。完成门禁要求的是独立质证后的 approved，自盖章不算数；请等待 council 驱动流程（labpi.mjs council --run）。",
 			};
 		}
-	}
-	// 目录 router 专属：仪器与数据目录由 router 会话维护，执行者只按 catalog_id 引用，不自备仪器
+		if (toolName === "lab_council_verdict" && councilRole && councilRole !== "chair") {
+			return {
+				block: true,
+				reason: `lab_council_verdict 是主持人专属：当前进程角色为 ${councilRole}，裁决由 chair 进程给出。`,
+			};
+		}
+		if (toolName === "lab_council_open" && process.env.LAB_LINE_ID) {
+			return {
+				block: true,
+				reason:
+					"绑定实验线的进程不自建质证：council 由派发方在无绑定的会话里经 council 子命令召集（角色进程无需 lab_council_open，驱动开好场后用 lab_council_read/post 参与）。",
+			};
+		}
+		// 目录 router 专属：仪器与数据目录由 router 会话维护，执行者只按 catalog_id 引用，不自备仪器
 	if (toolName === "lab_catalog_register" && process.env.LAB_ROLE) {
 		return {
 			block: true,
@@ -360,12 +387,22 @@ export function labBeforeToolCheck(
 		// 裁决硬门禁：run 完成前必须经过 council 质证并通过裁决（fail-closed）。
 		// 没有裁决、被拒绝或轮次耗尽的 run 一律不能标 completed——「说过完成了」本身不是证据。
 		const councils = getLabRegistry(cwd).listCouncils({ runKey: a.run_key });
-		if (!councils.some((c) => c.status === "approved")) {
+		const approvedCouncil = councils.filter((c) => c.status === "approved").at(-1);
+		if (!approvedCouncil) {
 			const existing = councils.at(-1);
 			const detail = existing ? `council ${existing.id} 当前状态为 ${existing.status}` : "尚未召集 council";
 			return {
 				block: true,
 				reason: `Run ${a.run_key} 未通过群聊评审裁决（${detail}）。run 完成前必须先用 lab_council_open 召集 council 质证，由 chair 裁决 approved；没有裁决、被拒绝（rejected）或轮次耗尽（expired）的 run 一律不能标 completed——「说过完成了」本身不是证据。`,
+			};
+		}
+		// 裁决场必须包含 auditor 与 chair 双角色发言（role 由 LAB_ROLE 钉死，单进程自审在这里现形）
+		const transcript = getLabRegistry(cwd).councilTranscript(approvedCouncil.id);
+		const roles = new Set(transcript.map((m) => m.role));
+		if (!roles.has("auditor") || !roles.has("chair")) {
+			return {
+				block: true,
+				reason: `Run ${a.run_key} 的 approved 场次（${approvedCouncil.id}）缺少独立质证构成：场次内角色为 ${[...roles].join("/") || "（无发言）"}，而有效质证要求 auditor 质疑与 chair 裁决两类发言并存。单进程自审的 approved 无效——请经 council 子命令由驱动召集独立角色重开。`,
 			};
 		}
 		// 受控完成对账门禁：controlled run 完成前三类对账（coverage/aggregation/provenance）
@@ -1683,14 +1720,9 @@ export function createLabToolDefinitions(cwd: string): LabToolDef[] {
 			name: "lab_council_post",
 			label: "Post council message",
 			description:
-				"Post a message to an open council as the process's declared role (LAB_ROLE, default executor): auditor raises cross-examination questions, executor responds with evidence, chair may clarify. refs must point at verifiable evidence locations (run_key, artifact relative path, claim number, metric name); a challenge without refs counts as an invalid opinion. severity grades the challenge: blocking for auditor findings that make a goal undecidable (data leakage, sample reuse, missing baseline, wrong metric definition, selective reporting) — an approved verdict is mechanically refused while any blocking issue is unanswered; advisory for general observations; note for procedural remarks. Executor responses use note (or omit severity).",
+				"Posts as this process's council role (injected via LAB_ROLE by the council driver): auditor raises cross-examination questions, executor responds with evidence, chair may clarify. refs must point at verifiable evidence locations (run_key, artifact relative path, claim number, metric name); a challenge without refs counts as an invalid opinion. severity grades the challenge: blocking for auditor findings that make a goal undecidable (data leakage, sample reuse, missing baseline, wrong metric definition, selective reporting) — an approved verdict is mechanically refused while any blocking issue is unanswered; advisory for general observations; note for procedural remarks. Executor responses use note (or omit severity).",
 			parameters: Type.Object({
 				council_id: Type.String(),
-				role: Type.Optional(
-					Type.String({
-						description: "Posting role; defaults to the LAB_ROLE env of this process, else executor",
-					}),
-				),
 				content: Type.String(),
 				refs: Type.Optional(
 					Type.String({
@@ -1713,7 +1745,14 @@ export function createLabToolDefinitions(cwd: string): LabToolDef[] {
 			async execute(_id, params) {
 				const council = reg().getCouncil(params.council_id);
 				if (!council) return text(`Error: council ${params.council_id} does not exist`);
-				const role = params.role ?? process.env.LAB_ROLE ?? "executor";
+				// 发言角色钉死进程身份（LAB_ROLE 由 council 驱动注入）：门禁保证到这里必然存在，
+				// params 不再提供 role，绑定线的无角色会话无法冒充其他角色发言
+				const role = process.env.LAB_ROLE;
+				if (!role) {
+					return text(
+						"Error: lab_council_post 需要进程角色（LAB_ROLE 由 council 驱动注入 executor/auditor/chair）；无角色会话无权参与质证发言。",
+					);
+				}
 				// 轮次由驱动层推进（bumpCouncilRound）：刚 open 的 council round=0，首轮发言即按第 1 轮入账；工具层不自行加轮次
 				const round = Math.max(1, council.round);
 				const msgId = reg().addCouncilMessage({
@@ -1778,7 +1817,7 @@ export function createLabToolDefinitions(cwd: string): LabToolDef[] {
 			name: "lab_council_verdict",
 			label: "Issue council verdict",
 			description:
-				"Chair-only: close an open council with a verdict. approved releases the run's completion gate (the run can then be marked completed); rejected sends it back for fixes. note must cite concrete evidence (verified run_key, artifact, metric comparison). The approval is enforced at the mechanism layer: once a blocking-severity challenge is registered in a council, that council can never be approved — the verdict is refused with the list of blocking issues; the only exit is rejected, then a fresh council after the fix. Verdicts are final — an approved council cannot be reopened; a rejected one requires a fresh lab_council_open after fixing.",
+				"Chair-process only (enforced at the gate via LAB_ROLE): close an open council with a verdict. approved releases the run's completion gate (the run can then be marked completed); rejected sends it back for fixes. note must cite concrete evidence (verified run_key, artifact, metric comparison). The approval is enforced at the mechanism layer: once a blocking-severity challenge is registered in a council, that council can never be approved — the verdict is refused with the list of blocking issues; the only exit is rejected, then a fresh council after the fix. Verdicts are final — an approved council cannot be reopened; a rejected one requires a fresh lab_council_open after fixing.",
 			parameters: Type.Object({
 				council_id: Type.String(),
 				verdict: Type.Union([Type.Literal("approved"), Type.Literal("rejected")]),
