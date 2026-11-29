@@ -426,7 +426,7 @@ describe("lab council gate", () => {
 		expect(payload(verdict)).toMatchObject({ status: "approved" });
 	});
 
-	test("completion gate: approved council must contain auditor and chair messages (single-process self-review fails)", async () => {
+	test("completion gate: approved council must contain auditor messages (single-process self-review fails)", async () => {
 		const reg = getLabRegistry(dir);
 		if (!reg.getLine("comp-line")) reg.createLine("comp-line");
 		const run = reg.registerRun({ lineId: "comp-line", title: "composition fixture" });
@@ -468,10 +468,13 @@ describe("lab council gate", () => {
 		delete process.env.LAB_ROLE;
 		const blocked = labBeforeToolCheck(dir, "lab_update_run", complete);
 		expect(blocked?.block).toBe(true);
-		expect(blocked?.reason).toContain("缺少独立质证构成");
+		expect(blocked?.reason).toContain("缺少 auditor 质证发言");
 		expect(blocked?.reason).toContain(councilA.id);
+		expect(blocked?.reason).toContain("executor");
 
-		// 场 2：auditor 质疑 + executor 回应 + chair 发言后重新 approved → 放行（构成校验取最新 approved 场）
+		// 场 2：auditor 质疑 + executor 回应，chair 只 verdict 不 post（驱动真实行为：裁决写在
+		// councils 行而不写 council_messages）→ 放行。锁定本次修正语义：构成校验只查 auditor
+		// 行，chair 身份由 lab_council_verdict 专属门禁保证，approved 场次无 chair 消息行不算缺陷。
 		const openedB = await tools.lab_council_open.execute(
 			"t",
 			{ run_key: run.run_key, topic: "独立质证场" },
@@ -498,13 +501,6 @@ describe("lab council gate", () => {
 			{} as ExtensionToolContext,
 		);
 		process.env.LAB_ROLE = "chair";
-		await tools.lab_council_post.execute(
-			"t",
-			{ council_id: councilB.id, content: "质证完整，证据链闭合" },
-			undefined,
-			undefined,
-			{} as ExtensionToolContext,
-		);
 		await tools.lab_council_verdict.execute(
 			"t",
 			{ council_id: councilB.id, verdict: "approved", note: "独立质证完整", refs: run.run_key },
@@ -513,6 +509,7 @@ describe("lab council gate", () => {
 			{} as ExtensionToolContext,
 		);
 		delete process.env.LAB_ROLE;
+		expect(getLabRegistry(dir).councilTranscript(councilB.id).map((m) => m.role)).toEqual(["auditor", "executor"]);
 		expect(labBeforeToolCheck(dir, "lab_update_run", complete)).toBeUndefined();
 	});
 });

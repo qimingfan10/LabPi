@@ -396,13 +396,16 @@ export function labBeforeToolCheck(
 				reason: `Run ${a.run_key} 未通过群聊评审裁决（${detail}）。run 完成前必须先用 lab_council_open 召集 council 质证，由 chair 裁决 approved；没有裁决、被拒绝（rejected）或轮次耗尽（expired）的 run 一律不能标 completed——「说过完成了」本身不是证据。`,
 			};
 		}
-		// 裁决场必须包含 auditor 与 chair 双角色发言（role 由 LAB_ROLE 钉死，单进程自审在这里现形）
+		// 裁决场必须包含 auditor 质证发言。chair 身份已由 lab_council_verdict 专属门禁保证
+		// （LAB_ROLE!=="chair" 一律拒绝，无 LAB_ROLE 一律拒绝），approved 状态本身即证明 chair
+		// 进程已给出裁决；且驱动流程中 chair 只写 councils 行裁决、不写 council_messages，
+		// 所以独立质证的核心证据只有 auditor 行（role 钉死进程身份，auditor 行只能来自驱动拉起的 auditor 进程）。
 		const transcript = getLabRegistry(cwd).councilTranscript(approvedCouncil.id);
 		const roles = new Set(transcript.map((m) => m.role));
-		if (!roles.has("auditor") || !roles.has("chair")) {
+		if (!roles.has("auditor")) {
 			return {
 				block: true,
-				reason: `Run ${a.run_key} 的 approved 场次（${approvedCouncil.id}）缺少独立质证构成：场次内角色为 ${[...roles].join("/") || "（无发言）"}，而有效质证要求 auditor 质疑与 chair 裁决两类发言并存。单进程自审的 approved 无效——请经 council 子命令由驱动召集独立角色重开。`,
+				reason: `Run ${a.run_key} 的 approved 场次（${approvedCouncil.id}）缺少 auditor 质证发言：场次内角色为 ${[...roles].join("/") || "（无发言）"}。单进程自审的 approved 无效——请经 council 子命令由驱动召集独立角色重开。`,
 			};
 		}
 		// 受控完成对账门禁：controlled run 完成前三类对账（coverage/aggregation/provenance）
