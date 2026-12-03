@@ -1,10 +1,13 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1240" height="1240" viewBox="0 0 1240 1240" font-family="-apple-system, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif">
+<svg xmlns="http://www.w3.org/2000/svg" width="1320" height="1160" viewBox="0 0 1320 1160" font-family="-apple-system, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif">
   <defs>
     <marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
       <path d="M0,0 L10,5 L0,10 z" fill="#8c959f"/>
     </marker>
     <marker id="arrB" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
       <path d="M0,0 L10,5 L0,10 z" fill="#0969da"/>
+    </marker>
+    <marker id="arrP" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#8250df"/>
     </marker>
     <marker id="arrO" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
       <path d="M0,0 L10,5 L0,10 z" fill="#bc4c00"/>
@@ -17,122 +20,154 @@
     </marker>
   </defs>
 
-  <rect x="0" y="0" width="1240" height="1240" fill="#ffffff"/>
+  <rect x="0" y="0" width="1320" height="1160" fill="#ffffff"/>
 
   <!-- Header -->
-  <text x="30" y="46" font-size="17" font-weight="bold" fill="#1f2328">LabPi full architecture</text>
-  <text x="1210" y="32" text-anchor="end" font-size="10.5" fill="#59636e">All roles run as separate headless pi processes; role identity is pinned</text>
-  <text x="1210" y="48" text-anchor="end" font-size="10.5" fill="#59636e">to the process via <tspan font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">LAB_ROLE</tspan> and enforced at the tool gate.</text>
+  <text x="70" y="48" font-size="18" font-weight="bold" fill="#1f2328">LabPi full architecture &#8212; two closed loops</text>
+  <text x="1250" y="42" text-anchor="end" font-size="11" fill="#59636e">one ledger &#183; one execution core &#183; two closed loops</text>
 
-  <!-- Read/write bus to ledger -->
-  <line x1="1150" y1="262" x2="1205" y2="262" stroke="#8c959f" stroke-width="1.2"/>
-  <line x1="1150" y1="640" x2="1205" y2="640" stroke="#8c959f" stroke-width="1.2"/>
-  <line x1="1150" y1="960" x2="1205" y2="960" stroke="#8c959f" stroke-width="1.2"/>
-  <line x1="1205" y1="262" x2="1205" y2="1156" stroke="#8c959f" stroke-width="1.2"/>
-  <path d="M1205,1156 H1158" fill="none" stroke="#8c959f" stroke-width="1.2" marker-end="url(#arr)"/>
-  <text x="1215" y="700" transform="rotate(-90 1215 700)" text-anchor="middle" font-size="9.5" fill="#59636e">read / write</text>
+  <!-- ================= LOOP 1 : DIRECTION SELECTION ================= -->
+  <rect x="70" y="90" width="1180" height="390" rx="10" fill="#f6f8fa" stroke="#d0d7de" stroke-width="1.5"/>
+  <text x="90" y="122" font-size="13" font-weight="bold" letter-spacing="1.5" fill="#0969da">LOOP 1 &#183; DIRECTION SELECTION &#8635;</text>
+  <text x="425" y="122" font-size="11.5" fill="#59636e">decides what to run next</text>
+  <text x="1230" y="122" text-anchor="end" font-size="11" fill="#59636e">closed loop &#8212; every cycle returns to the ledger</text>
 
-  <!-- ================= PANEL 1 : DIRECTION & DISPATCH ================= -->
-  <rect x="30" y="88" width="1120" height="348" rx="10" fill="#f6f8fa" stroke="#d0d7de" stroke-width="1.5"/>
-  <text x="50" y="118" font-size="13" font-weight="bold" letter-spacing="1.5" fill="#0969da">1 &#183; DIRECTION &amp; DISPATCH</text>
-  <text x="1130" y="118" text-anchor="end" font-size="11.5" fill="#59636e">who decides what</text>
+  <!-- row A : ledger signals -> review team -> hypotheses -> gate -> dispatch -->
+  <rect x="100" y="160" width="190" height="72" rx="8" fill="#ddf4ff" stroke="#54aeff" stroke-width="1.5"/>
+  <text x="195" y="190" text-anchor="middle" font-size="13.5" font-weight="bold" fill="#1f2328">ledger signals</text>
+  <text x="195" y="210" text-anchor="middle" font-size="9.5" fill="#59636e">breaker &#183; claims &#183; anomalies</text>
 
-  <!-- router + dispatcher -->
-  <rect x="60" y="140" width="400" height="62" rx="8" fill="#ffffff" stroke="#0969da" stroke-width="1.5"/>
-  <text x="260" y="166" text-anchor="middle" font-size="14" font-weight="bold" fill="#1f2328">ZCode main session &#8212; router</text>
-  <text x="260" y="188" text-anchor="middle" font-size="11" fill="#59636e">owns decisions &#183; human sign-off on claims</text>
+  <line x1="294" y1="196" x2="326" y2="196" stroke="#0969da" stroke-width="1.5" marker-end="url(#arrB)"/>
 
-  <line x1="464" y1="171" x2="614" y2="171" stroke="#8c959f" stroke-width="1.5" marker-end="url(#arr)"/>
-  <text x="539" y="161" text-anchor="middle" font-size="10.5" fill="#59636e">spawn</text>
+  <rect x="330" y="160" width="270" height="72" rx="8" fill="#ffffff" stroke="#0969da" stroke-width="1.5"/>
+  <text x="465" y="186" text-anchor="middle" font-size="13.5" font-weight="bold" fill="#1f2328">direction review team</text>
+  <text x="465" y="205" text-anchor="middle" font-size="10" fill="#59636e">generator proposes &#183; critic rebuts</text>
+  <text x="465" y="221" text-anchor="middle" font-size="10" fill="#59636e">novelty checks &#183; ranker orders</text>
 
-  <rect x="620" y="140" width="530" height="62" rx="8" fill="#ffffff" stroke="#d0d7de" stroke-width="1.5"/>
-  <text x="885" y="166" text-anchor="middle" font-size="14" font-weight="bold" fill="#1f2328"><tspan font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" fill="#0550ae">zcodelabpi</tspan> &#8212; dispatcher</text>
-  <text x="885" y="188" text-anchor="middle" font-size="11" fill="#59636e">task brief &#183; gates &#183; collect acceptance</text>
+  <line x1="604" y1="196" x2="636" y2="196" stroke="#0969da" stroke-width="1.5" marker-end="url(#arrB)"/>
 
-  <line x1="885" y1="202" x2="885" y2="240" stroke="#8c959f" stroke-width="1.5" marker-end="url(#arr)"/>
-  <text x="899" y="218" font-size="10.5" fill="#59636e">dispatch</text>
-  <text x="899" y="234" font-size="10" fill="#59636e" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">LAB_TIER=controlled</text>
+  <rect x="640" y="160" width="150" height="72" rx="8" fill="#ffffff" stroke="#d0d7de" stroke-width="1.5"/>
+  <text x="715" y="190" text-anchor="middle" font-size="13.5" font-weight="bold" fill="#1f2328">hypotheses</text>
+  <text x="715" y="210" text-anchor="middle" font-size="9.5" fill="#59636e" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">lab_decide_hypothesis</text>
 
-  <!-- direction review team -->
-  <rect x="620" y="244" width="530" height="66" rx="8" fill="#ddf4ff" stroke="#54aeff" stroke-width="1.5"/>
-  <text x="885" y="270" text-anchor="middle" font-size="14" font-weight="bold" fill="#1f2328">direction review team</text>
-  <text x="885" y="294" text-anchor="middle" font-size="11" fill="#59636e">generator proposes &#183; critic rebuts + novelty &#183; ranker orders</text>
+  <line x1="794" y1="196" x2="826" y2="196" stroke="#0969da" stroke-width="1.5" marker-end="url(#arrB)"/>
 
-  <line x1="885" y1="310" x2="885" y2="352" stroke="#8c959f" stroke-width="1.5" marker-end="url(#arr)"/>
-  <text x="899" y="326" font-size="10" fill="#59636e" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">hypotheses &#183; novelty_checks &#183; claims</text>
-  <text x="899" y="342" font-size="10" fill="#59636e">ranking fixes order only &#8212; judgment at router / human</text>
+  <rect x="830" y="160" width="200" height="72" rx="8" fill="#ffffff" stroke="#d0d7de" stroke-width="1.5"/>
+  <text x="930" y="186" text-anchor="middle" font-size="13.5" font-weight="bold" fill="#1f2328">gate</text>
+  <text x="930" y="205" text-anchor="middle" font-size="9.5" fill="#59636e" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">checkBrief questions</text>
+  <text x="930" y="221" text-anchor="middle" font-size="9.5" fill="#cf222e" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">gate_blocked</text>
 
-  <!-- router/worker fan-out -->
-  <rect x="60" y="356" width="1090" height="62" rx="8" fill="#ffffff" stroke="#d0d7de" stroke-width="1.5"/>
-  <text x="605" y="382" text-anchor="middle" font-size="14" font-weight="bold" fill="#1f2328">router / worker</text>
-  <text x="605" y="404" text-anchor="middle" font-size="11" fill="#59636e">one headless pi worker per direction &#8212; <tspan font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">LAB_LINE_ID</tspan> single writer &#183; line lock + heartbeat</text>
+  <line x1="1034" y1="196" x2="1066" y2="196" stroke="#0969da" stroke-width="1.5" marker-end="url(#arrB)"/>
 
-  <!-- ================= PANEL 2 : CONTROLLED EXECUTION ================= -->
-  <rect x="30" y="448" width="1120" height="332" rx="10" fill="#f6f8fa" stroke="#d0d7de" stroke-width="1.5"/>
-  <text x="50" y="478" font-size="13" font-weight="bold" letter-spacing="1.5" fill="#bc4c00">2 &#183; CONTROLLED EXECUTION</text>
-  <text x="1130" y="478" text-anchor="end" font-size="11.5" fill="#59636e">how details stay honest</text>
+  <rect x="1070" y="160" width="150" height="72" rx="8" fill="#ffffff" stroke="#d0d7de" stroke-width="1.5"/>
+  <text x="1145" y="190" text-anchor="middle" font-size="13.5" font-weight="bold" fill="#1f2328">dispatch</text>
+  <text x="1145" y="210" text-anchor="middle" font-size="9.5" fill="#59636e" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">LAB_TIER=controlled</text>
 
-  <!-- job spec + catalog -->
-  <rect x="60" y="500" width="540" height="70" rx="8" fill="#ffffff" stroke="#8250df" stroke-width="1.5"/>
-  <text x="330" y="528" text-anchor="middle" font-size="14" font-weight="bold" fill="#1f2328"><tspan font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" fill="#8250df">lab_job_declare</tspan> &#8212; job spec</text>
-  <text x="330" y="552" text-anchor="middle" font-size="11" fill="#59636e">populations &#183; instruments &#183; params &#183; aggregate &#8212; single source of detail</text>
+  <!-- dispatch -> execution core (down into the shared core) -->
+  <line x1="1145" y1="232" x2="1145" y2="546" stroke="#0969da" stroke-width="1.5" marker-end="url(#arrB)"/>
+  <text x="1157" y="300" font-size="10" fill="#0969da">dispatched runs</text>
 
-  <rect x="660" y="500" width="490" height="70" rx="8" fill="#ffffff" stroke="#bc4c00" stroke-width="1.5"/>
-  <text x="905" y="528" text-anchor="middle" font-size="14" font-weight="bold" fill="#1f2328">catalog &#8212; resource directory</text>
-  <text x="905" y="552" text-anchor="middle" font-size="11" fill="#59636e">router-only registration &#183; immutable entries &#183; fingerprint = content</text>
+  <!-- hypothesis judgment annotation -->
+  <line x1="715" y1="232" x2="715" y2="300" stroke="#8c959f" stroke-width="1.2" stroke-dasharray="5,4" marker-end="url(#arr)"/>
+  <polygon points="715,308 745,330 715,352 685,330" fill="#ffffff" stroke="#0969da" stroke-width="1.5"/>
+  <text x="755" y="326" font-size="10.5" fill="#1a7f37">supported</text>
+  <text x="755" y="342" font-size="10.5" fill="#bc4c00">refuted</text>
+  <text x="755" y="358" font-size="10.5" fill="#cf222e">kill</text>
+  <text x="715" y="380" text-anchor="middle" font-size="10.5" fill="#59636e">judgment at router or human &#8212; ranking fixes order only</text>
+  <line x1="685" y1="330" x2="562" y2="330" stroke="#8c959f" stroke-width="1.2" stroke-dasharray="5,4" marker-end="url(#arr)"/>
+  <text x="552" y="334" text-anchor="end" font-size="10" fill="#59636e" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">fork &#8594; new line</text>
 
-  <!-- spawn python job -->
-  <line x1="330" y1="570" x2="330" y2="610" stroke="#8c959f" stroke-width="1.5" marker-end="url(#arr)"/>
-  <text x="344" y="588" font-size="10.5" fill="#59636e">spawn env:</text>
-  <text x="344" y="604" font-size="10" fill="#59636e" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">LAB_INSTRUMENT_BASE_URL / TOKEN</text>
+  <!-- LOOP 1 return arrow : ledger -> ledger signals (closes the loop) -->
+  <path d="M 195,548 L 195,238" fill="none" stroke="#0969da" stroke-width="2" marker-end="url(#arrB)"/>
+  <text x="202" y="400" font-size="10" fill="#0969da">runs &#183; metrics &#183; artifacts return as next-round signals</text>
 
-  <rect x="60" y="614" width="380" height="76" rx="8" fill="#ffffff" stroke="#d0d7de" stroke-width="1.5"/>
-  <text x="250" y="646" text-anchor="middle" font-size="14" font-weight="bold" fill="#1f2328">Python job</text>
-  <text x="250" y="670" text-anchor="middle" font-size="11" fill="#59636e">spawned per controlled run</text>
+  <!-- ================= SHARED CORE BAR ================= -->
+  <rect x="70" y="510" width="1180" height="150" rx="10" fill="#f6f8fa" stroke="#d0d7de" stroke-width="1.5"/>
+  <text x="90" y="534" font-size="12" font-weight="bold" letter-spacing="1.5" fill="#1f2328">SHARED CORE</text>
+  <text x="222" y="534" font-size="11" fill="#59636e">one ledger &#183; one execution layer &#8212; shared by both loops</text>
 
-  <line x1="444" y1="652" x2="654" y2="652" stroke="#1f2328" stroke-width="1.5" marker-end="url(#arr)"/>
-  <text x="549" y="642" text-anchor="middle" font-size="10.5" font-weight="bold" fill="#1f2328">HTTP</text>
+  <!-- ledger -->
+  <rect x="100" y="548" width="500" height="94" rx="8" fill="#fff8c5" stroke="#d4a72c" stroke-width="1.5"/>
+  <text x="350" y="574" text-anchor="middle" font-size="13.5" font-weight="bold" fill="#1f2328">lab ledger &#8212; <tspan font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" fill="#0550ae">runs/lab.db</tspan></text>
+  <text x="350" y="596" text-anchor="middle" font-size="9.5" fill="#59636e" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">lines &#183; runs &#183; metrics &#183; artifacts &#183; claims &#183; hypotheses &#183; novelty_checks &#183; workers</text>
+  <text x="350" y="614" text-anchor="middle" font-size="9.5" fill="#59636e" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">line_locks &#183; activity &#183; questions &#183; dispatches &#183; councils &#183; catalog &#183; jobs &#183; reconciliations &#8230;</text>
+  <text x="350" y="632" text-anchor="middle" font-size="9.5" fill="#59636e">(WAL &#183; busy_timeout 10s) &#183; 19 tables &#8212; the single meeting point</text>
 
-  <!-- instrument proxy -->
-  <rect x="660" y="614" width="490" height="76" rx="8" fill="#ffffff" stroke="#bc4c00" stroke-width="1.5"/>
-  <text x="905" y="640" text-anchor="middle" font-size="14" font-weight="bold" fill="#bc4c00">instrument proxy</text>
-  <text x="905" y="662" text-anchor="middle" font-size="11" fill="#cf222e">undeclared instrument &#8594; 403</text>
-  <text x="905" y="680" text-anchor="middle" font-size="11" fill="#59636e">JSONL audit per call</text>
+  <!-- execution core -->
+  <rect x="680" y="548" width="540" height="94" rx="8" fill="#ffffff" stroke="#59636e" stroke-width="2"/>
+  <text x="950" y="574" text-anchor="middle" font-size="13.5" font-weight="bold" fill="#1f2328">router / worker &#8212; execution core</text>
+  <text x="950" y="596" text-anchor="middle" font-size="10" fill="#59636e">one headless pi worker per direction &#183; line lock + heartbeat</text>
+  <text x="950" y="614" text-anchor="middle" font-size="9.5" fill="#59636e" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">LAB_LINE_ID single writer</text>
+  <text x="950" y="632" text-anchor="middle" font-size="9.5" fill="#59636e">serves LOOP 1 dispatch and LOOP 2 evidence collection</text>
 
-  <line x1="905" y1="690" x2="905" y2="714" stroke="#8c959f" stroke-width="1.5" marker-end="url(#arrO)"/>
+  <!-- core -> ledger -->
+  <line x1="680" y1="595" x2="604" y2="595" stroke="#0969da" stroke-width="1.5" marker-end="url(#arrB)"/>
+  <text x="642" y="585" text-anchor="middle" font-size="8.5" fill="#0969da">writes</text>
 
-  <!-- reconciliations -->
-  <rect x="660" y="718" width="490" height="54" rx="8" fill="#ffffff" stroke="#bc4c00" stroke-width="1.5"/>
-  <text x="905" y="741" text-anchor="middle" font-size="13.5" font-weight="bold" fill="#bc4c00" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">reconciliations</text>
-  <text x="905" y="761" text-anchor="middle" font-size="11" fill="#59636e">coverage | aggregation | provenance &#8212; <tspan fill="#cf222e">any fail blocks completion</tspan></text>
+  <!-- ledger -> run evidence (LOOP 2 entry) -->
+  <line x1="370" y1="642" x2="370" y2="754" stroke="#8250df" stroke-width="2" marker-end="url(#arrP)"/>
+  <text x="382" y="678" font-size="10" fill="#8250df">dispatched run becomes evidence</text>
 
-  <!-- ================= PANEL 3 : VERIFICATION & ACCEPTANCE ================= -->
-  <rect x="30" y="792" width="1120" height="300" rx="10" fill="#f6f8fa" stroke="#d0d7de" stroke-width="1.5"/>
-  <text x="50" y="822" font-size="13" font-weight="bold" letter-spacing="1.5" fill="#8250df">3 &#183; VERIFICATION &amp; ACCEPTANCE</text>
-  <text x="1130" y="822" text-anchor="end" font-size="11.5" fill="#59636e">was it done right</text>
+  <!-- ================= LOOP 2 : RESULT ACCEPTANCE ================= -->
+  <rect x="70" y="690" width="1180" height="390" rx="10" fill="#f6f8fa" stroke="#d0d7de" stroke-width="1.5"/>
+  <text x="90" y="722" font-size="13" font-weight="bold" letter-spacing="1.5" fill="#8250df">LOOP 2 &#183; RESULT ACCEPTANCE &#8635;</text>
+  <text x="405" y="722" font-size="11.5" fill="#59636e">decides whether a finished run may be trusted</text>
+  <text x="1230" y="722" text-anchor="end" font-size="11" fill="#59636e">closed loop &#8212; approved evidence returns to the ledger</text>
 
-  <!-- verification ladder -->
-  <rect x="60" y="844" width="1090" height="52" rx="8" fill="#ffffff" stroke="#d0d7de" stroke-width="1.5"/>
-  <text x="605" y="876" text-anchor="middle" font-size="13.5" font-weight="bold" fill="#1f2328">verification ladder &#8212; <tspan font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-weight="normal" fill="#0550ae">RESULT_JSON</tspan> <tspan font-weight="normal" fill="#59636e">&#8594;</tspan> <tspan font-weight="normal" fill="#1f2328">ledger compare</tspan> <tspan font-weight="normal" fill="#59636e">&#8594;</tspan> <tspan font-weight="normal" fill="#1f2328">paired test</tspan> <tspan font-weight="normal" fill="#59636e">&#8594;</tspan> <tspan font-weight="normal" fill="#1f2328">claim</tspan></text>
+  <!-- row A : run evidence -> ladder -> reconciliations -> council -->
+  <rect x="100" y="760" width="260" height="70" rx="8" fill="#fbefff" stroke="#8250df" stroke-width="1.5"/>
+  <text x="230" y="788" text-anchor="middle" font-size="13.5" font-weight="bold" fill="#1f2328">run evidence</text>
+  <text x="230" y="810" text-anchor="middle" font-size="10" fill="#59636e">metrics &#183; artifacts &#183; snapshots &#183; JSONL audit</text>
 
-  <line x1="605" y1="896" x2="605" y2="924" stroke="#8c959f" stroke-width="1.5" marker-end="url(#arr)"/>
+  <line x1="364" y1="795" x2="396" y2="795" stroke="#8250df" stroke-width="1.5" marker-end="url(#arrP)"/>
 
-  <!-- council -->
-  <rect x="60" y="928" width="1090" height="64" rx="8" fill="#fbefff" stroke="#8250df" stroke-width="1.5"/>
-  <text x="605" y="954" text-anchor="middle" font-size="14" font-weight="bold" fill="#1f2328">council &#8212; adversarial verification</text>
-  <text x="605" y="978" text-anchor="middle" font-size="11" fill="#59636e">executor reports &#183; auditor challenges (<tspan fill="#cf222e">blocking latch</tspan>) &#183; chair verdicts (chair-only gate)</text>
+  <rect x="400" y="760" width="300" height="70" rx="8" fill="#ffffff" stroke="#d0d7de" stroke-width="1.5"/>
+  <text x="550" y="786" text-anchor="middle" font-size="13.5" font-weight="bold" fill="#1f2328">verification ladder</text>
+  <text x="550" y="808" text-anchor="middle" font-size="9.5" fill="#59636e" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">RESULT_JSON &#8594; ledger compare &#8594; paired test &#8594; claim</text>
 
-  <line x1="605" y1="992" x2="605" y2="1016" stroke="#1a7f37" stroke-width="1.5" marker-end="url(#arrG)"/>
-  <text x="619" y="1008" font-size="10.5" fill="#1a7f37">approved + reconciliations all pass + auditor on record</text>
+  <line x1="704" y1="795" x2="736" y2="795" stroke="#8250df" stroke-width="1.5" marker-end="url(#arrP)"/>
 
-  <!-- finisher -->
-  <rect x="60" y="1020" width="1090" height="56" rx="8" fill="#ffffff" stroke="#1a7f37" stroke-width="2"/>
-  <text x="605" y="1044" text-anchor="middle" font-size="14" font-weight="bold" fill="#1f2328">finisher &#8594; <tspan fill="#1a7f37">completed</tspan></text>
-  <text x="605" y="1066" text-anchor="middle" font-size="11" fill="#cf222e">fail-closed: rejected &#183; expired &#183; missing role never release</text>
+  <rect x="740" y="760" width="220" height="70" rx="8" fill="#ffffff" stroke="#bc4c00" stroke-width="1.5"/>
+  <text x="850" y="786" text-anchor="middle" font-size="13" font-weight="bold" fill="#bc4c00">reconciliations</text>
+  <text x="850" y="805" text-anchor="middle" font-size="9.5" fill="#59636e">coverage &#183; aggregation &#183; provenance</text>
+  <text x="850" y="821" text-anchor="middle" font-size="9.5" fill="#cf222e">any fail blocks completion</text>
 
-  <!-- ================= LEDGER BAR ================= -->
-  <rect x="30" y="1104" width="1120" height="104" rx="10" fill="#f6f8fa" stroke="#d0d7de" stroke-width="1.5"/>
-  <text x="590" y="1134" text-anchor="middle" font-size="14" font-weight="bold" fill="#1f2328">lab ledger &#8212; <tspan font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" fill="#0550ae">runs/lab.db</tspan> <tspan font-weight="normal" fill="#59636e" font-size="11.5">(WAL &#183; busy_timeout 10s) &#8212; the single meeting point</tspan></text>
-  <text x="590" y="1162" text-anchor="middle" font-size="10.5" fill="#59636e" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">lines &#183; runs &#183; metrics &#183; artifacts &#183; claims &#183; workers &#183; line_locks &#183; activity &#183; hypotheses &#183; novelty_checks</text>
-  <text x="590" y="1184" text-anchor="middle" font-size="10.5" fill="#59636e" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">questions &#183; evaluators &#183; anchors &#183; dispatches &#183; councils &#183; council_messages &#183; catalog &#183; jobs &#183; reconciliations</text>
+  <line x1="964" y1="795" x2="996" y2="795" stroke="#8250df" stroke-width="1.5" marker-end="url(#arrP)"/>
+
+  <rect x="1000" y="760" width="220" height="70" rx="8" fill="#fbefff" stroke="#8250df" stroke-width="1.5"/>
+  <text x="1110" y="782" text-anchor="middle" font-size="13.5" font-weight="bold" fill="#1f2328">council</text>
+  <text x="1110" y="800" text-anchor="middle" font-size="9.5" fill="#59636e">executor reports &#183; auditor challenges</text>
+  <text x="1110" y="816" text-anchor="middle" font-size="9.5" fill="#59636e">blocking latch &#183; chair-only verdicts</text>
+
+  <!-- council -> verdict -->
+  <line x1="1110" y1="830" x2="1110" y2="884" stroke="#8250df" stroke-width="1.5" marker-end="url(#arrP)"/>
+
+  <!-- verdict -->
+  <rect x="1000" y="888" width="220" height="64" rx="8" fill="#ffffff" stroke="#8250df" stroke-width="2"/>
+  <text x="1110" y="912" text-anchor="middle" font-size="13.5" font-weight="bold" fill="#1f2328">verdict</text>
+  <text x="1110" y="934" text-anchor="middle" font-size="10" fill="#59636e">approved / rejected &#8212; chair only</text>
+
+  <!-- approved : verdict -> finisher -> completed -->
+  <line x1="1000" y1="920" x2="924" y2="920" stroke="#1a7f37" stroke-width="1.5" marker-end="url(#arrG)"/>
+  <text x="962" y="908" text-anchor="middle" font-size="10" fill="#1a7f37">approved</text>
+
+  <rect x="680" y="888" width="240" height="64" rx="8" fill="#ffffff" stroke="#1a7f37" stroke-width="2"/>
+  <text x="800" y="912" text-anchor="middle" font-size="13.5" font-weight="bold" fill="#1f2328">finisher</text>
+  <text x="800" y="934" text-anchor="middle" font-size="9" fill="#59636e">releases completion only when every gate passes</text>
+
+  <line x1="680" y1="920" x2="624" y2="920" stroke="#1a7f37" stroke-width="1.5" marker-end="url(#arrG)"/>
+
+  <rect x="380" y="888" width="240" height="64" rx="8" fill="#dafbe1" stroke="#1a7f37" stroke-width="2"/>
+  <text x="500" y="926" text-anchor="middle" font-size="14" font-weight="bold" fill="#1a7f37">completed</text>
+
+  <!-- fail-closed rejected loop : verdict -> rework -> reconvened council -->
+  <path d="M 1220,920 L 1290,920 L 1290,795 L 1226,795" fill="none" stroke="#cf222e" stroke-width="1.5" stroke-dasharray="6,4" marker-end="url(#arrR)"/>
+  <text x="1306" y="858" transform="rotate(-90 1306 858)" text-anchor="middle" font-size="10" fill="#cf222e">rejected &#8594; rework &#183; fresh evidence &#183; reconvened council &#8212; fail-closed</text>
+
+  <!-- LOOP 2 return arrow : completed -> ledger (closes the loop) -->
+  <path d="M 500,952 L 500,1010 L 40,1010 L 40,595 L 96,595" fill="none" stroke="#8250df" stroke-width="2" marker-end="url(#arrP)"/>
+  <text x="28" y="800" transform="rotate(-90 28 800)" text-anchor="middle" font-size="10" fill="#8250df">claims &#183; verdict citations return to the ledger</text>
+
+  <!-- Footer note -->
+  <text x="660" y="1128" text-anchor="middle" font-size="11" fill="#59636e">All roles run as separate headless pi processes; role identity is pinned to the process via <tspan font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">LAB_ROLE</tspan> and enforced at the tool gate.</text>
 </svg>
