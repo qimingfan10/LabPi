@@ -322,6 +322,10 @@ function str(value: unknown): string | null {
 	return typeof value === "string" && value.length > 0 ? value : null;
 }
 
+function bool(value: unknown): boolean {
+	return value === true;
+}
+
 /** 两侧审计配对：客户端审计里的 receipt 与代理审计行按 request_id 一一对应，
  *  逐条比较状态码、上游响应体 id、响应体 sha256 与上游响应头指纹；代理判定为 probe 的行
  *  由调度方发出，不要求客户端配对，但必须观测到上游拒绝与 502 不可达两种探测。 */
@@ -361,13 +365,14 @@ export function pairingReconcile(reg: LabRegistry, job: JobRow): ReconResult {
 	const clientWithoutId: string[] = [];
 	for (const row of clientRows) {
 		if (row.__parse_error === true) continue;
-		const receipt = (row.receipt ?? {}) as Record<string, unknown>;
+		// 客户端审计行兼容两种形态：Python 侧写扁平行，Node 侧把回执嵌在 receipt 下
+		const receipt = (row.receipt && typeof row.receipt === "object" ? row.receipt : row) as Record<string, unknown>;
 		const id = str(receipt.request_id);
 		if (!id) {
 			clientWithoutId.push("客户端记录缺少 receipt.request_id");
 			continue;
 		}
-		if (!clientById.has(id)) clientById.set(id, receipt);
+		if (!clientById.has(id)) clientById.set(id, row);
 	}
 	const proxyOnly = [...byId.keys()].filter((id) => !clientById.has(id));
 	const clientOnly = [...clientById.keys()].filter((id) => !byId.has(id));
@@ -375,12 +380,16 @@ export function pairingReconcile(reg: LabRegistry, job: JobRow): ReconResult {
 	const missingFingerprint: string[] = [];
 	let matched = 0;
 	for (const [id, proxyRow] of byId) {
-		const receipt = clientById.get(id);
-		if (!receipt) continue;
+		const clientRow = clientById.get(id);
+		if (!clientRow) continue;
+		const receipt = (clientRow.receipt && typeof clientRow.receipt === "object"
+			? clientRow.receipt
+			: clientRow) as Record<string, unknown>;
 		const same =
 			proxyRow.status === receipt.http_status &&
 			(proxyRow.upstream_id ?? null) === (receipt.upstream_id ?? null) &&
-			proxyRow.response_sha256 === receipt.response_sha256;
+			proxyRow.response_sha256 === receipt.response_sha256 &&
+			bool(proxyRow.ok) === bool(receipt.ok ?? clientRow.ok);
 		if (!same) {
 			receiptMismatch.push(id);
 			continue;
@@ -399,7 +408,7 @@ export function pairingReconcile(reg: LabRegistry, job: JobRow): ReconResult {
 	const unreachableProbe = probeRows.some((r) => r.status === 502);
 	const rejectedProbe = probeRows.some((r) => typeof r.status === "number" && r.status >= 400 && r.status !== 502);
 	const expected = {
-		receipts: ["http_status", "upstream_id", "response_sha256", "upstream_header_names_sha256"],
+		receipts: ["http_status", "upstream_id", "response_sha256", "ok", "upstream_header_names_sha256"],
 		probes: { upstream_reject: 1, upstream_unreachable: 1 },
 	};
 	const actual = {

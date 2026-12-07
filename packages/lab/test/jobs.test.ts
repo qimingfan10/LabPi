@@ -468,6 +468,12 @@ describe("jobs ledger", () => {
 		writeClientAuditFile(reg, run.run_key, clientRows({}));
 		expect(pairingReconcile(reg, job).status).toBe("pass");
 
+		// 扁平行：客户端审计不嵌套 receipt 时同样可配对
+		writeClientAuditFile(reg, run.run_key, [
+			{ role: "judge", ok: true, request_id: "r1", http_status: 200, upstream_id: "u1", response_sha256: "s1", upstream_header_names_sha256: fp },
+		]);
+		expect(pairingReconcile(reg, job).status).toBe("pass");
+
 		// 客户端回执缺少上游响应头指纹：无法核对非响应体字段，fail
 		writeClientAuditFile(reg, run.run_key, clientRows({ upstream_header_names_sha256: undefined }));
 		const missing = pairingReconcile(reg, job);
