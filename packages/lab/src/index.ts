@@ -48,6 +48,7 @@ export {
 	aggregationReconcile,
 	coverageReconcile,
 	jobCompletionGate,
+	pairingReconcile,
 	provenanceReconcile,
 	type ReconResult,
 	type ReconSummary,

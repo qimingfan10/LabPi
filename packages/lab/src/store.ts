@@ -318,6 +318,8 @@ export interface JobSpecInput {
 	populations: { id: string; kind: string; members: string[] }[];
 	instruments: { role: string; catalog_id: string; min_calls?: number }[];
 	data?: { catalog_id: string; path: string }[];
+	/** 配对对账的两侧审计文件，相对 runDir；缺省为客户端 eval 审计与代理审计 */
+	pairing?: { client_audit?: string; proxy_audit?: string };
 	params?: Record<string, unknown>;
 	aggregate: { stat: "mean"; over: string; metric: string; tolerance?: number };
 }
@@ -1873,7 +1875,7 @@ export class LabRegistry {
 	addReconciliation(input: {
 		jobId: string;
 		runKey: string;
-		kind: "coverage" | "aggregation" | "provenance";
+		kind: "coverage" | "aggregation" | "provenance" | "pairing";
 		status: "pass" | "fail";
 		expected?: unknown;
 		actual?: unknown;
@@ -1881,8 +1883,8 @@ export class LabRegistry {
 	}): number {
 		const job = this.getJob(input.jobId);
 		if (!job) throw new Error(`作业不存在: ${input.jobId}`);
-		if (!["coverage", "aggregation", "provenance"].includes(input.kind)) {
-			throw new Error(`对账 kind 非法: ${input.kind}（只允许 coverage|aggregation|provenance）`);
+		if (!["coverage", "aggregation", "provenance", "pairing"].includes(input.kind)) {
+			throw new Error(`对账 kind 非法: ${input.kind}（只允许 coverage|aggregation|provenance|pairing）`);
 		}
 		if (!["pass", "fail"].includes(input.status)) {
 			throw new Error(`对账 status 非法: ${input.status}（只允许 pass|fail）`);

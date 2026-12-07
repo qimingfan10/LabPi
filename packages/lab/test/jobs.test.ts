@@ -7,6 +7,7 @@ import {
 	aggregationReconcile,
 	coverageReconcile,
 	jobCompletionGate,
+	pairingReconcile,
 	provenanceReconcile,
 	renderJobSpec,
 	runReconciliations,
@@ -64,6 +65,13 @@ function writeAuditFile(reg: LabRegistry, runKey: string, lines: unknown[]): voi
 	mkdirSync(join(reg.runDir(runKey), "audit"), { recursive: true });
 	const body = lines.map((l) => JSON.stringify(l)).join("\n") + "\n";
 	writeFileSync(join(reg.runDir(runKey), "audit", "instrument_calls.jsonl"), body, "utf-8");
+}
+
+/** 客户端一侧的审计：行内 receipt 与代理审计行同名字段可比 */
+function writeClientAuditFile(reg: LabRegistry, runKey: string, lines: unknown[]): void {
+	mkdirSync(join(reg.runDir(runKey), "audit"), { recursive: true });
+	const body = lines.map((l) => JSON.stringify(l)).join("\n") + "\n";
+	writeFileSync(join(reg.runDir(runKey), "audit", "instrument_calls.eval.jsonl"), body, "utf-8");
 }
 
 describe("jobs ledger", () => {
@@ -375,7 +383,7 @@ describe("jobs ledger", () => {
 		rmSync(dir, { recursive: true, force: true });
 	});
 
-	test("runReconciliations writes three rows; latestReconciliations keeps one per kind; jobCompletionGate blocks on gaps and releases when all pass", () => {
+	test("runReconciliations writes four rows; latestReconciliations keeps one per kind; jobCompletionGate blocks on gaps and releases when all pass", () => {
 		const { reg, dir } = freshRegistry();
 		setupCatalog(reg, dir);
 		const run = registerControlledRun(reg, "gate");
@@ -392,15 +400,22 @@ describe("jobs ledger", () => {
 			{ scenario_id: "sc-003", score: 1 },
 		]);
 		reg.recordMetric(run.run_key, "weakness_total", 2); // 故意记错：重算 mean 为 2/3
+		const fp = "a".repeat(64);
 		writeAuditFile(reg, run.run_key, [
-			{ ts: "t1", role: "judge", ok: true, response_model: "glm-4.7" },
-			{ ts: "t2", role: "judge", ok: true, response_model: "glm-4.7" },
+			{ request_id: "r1", role: "judge", ok: true, status: 200, upstream_status: 200, upstream_id: "u1", response_model: "glm-4.7", response_sha256: "s1", upstream_header_names_sha256: fp },
+			{ request_id: "r2", role: "judge", ok: true, status: 200, upstream_status: 200, upstream_id: "u2", response_model: "glm-4.7", response_sha256: "s2", upstream_header_names_sha256: fp },
+			{ role: "probe", probe: "upstream-reject", ok: false, status: 400, upstream_status: 400 },
+			{ role: "probe", probe: "upstream-unreachable", ok: false, status: 502 },
+		]);
+		writeClientAuditFile(reg, run.run_key, [
+			{ role: "judge", ok: true, receipt: { request_id: "r1", http_status: 200, upstream_id: "u1", response_sha256: "s1", upstream_header_names_sha256: fp } },
+			{ role: "judge", ok: true, receipt: { request_id: "r2", http_status: 200, upstream_id: "u2", response_sha256: "s2", upstream_header_names_sha256: fp } },
 		]);
 
 		const summary = runReconciliations(reg, reg.getJob(job.id)!);
 		expect(summary.pass).toBe(false);
 		expect(summary.failed).toEqual(["aggregation"]);
-		expect(reg.listReconciliations({ jobId: job.id })).toHaveLength(3);
+		expect(reg.listReconciliations({ jobId: job.id })).toHaveLength(4);
 		expect(reg.listReconciliations({ jobId: job.id, kind: "aggregation" })).toHaveLength(1);
 
 		// 有 fail → block，reason 含 kind
@@ -410,15 +425,15 @@ describe("jobs ledger", () => {
 
 		// latestReconciliations 每 kind 一条
 		const latest = reg.latestReconciliations(job.id);
-		expect(latest).toHaveLength(3);
-		expect(latest.map((r) => r.kind).sort()).toEqual(["aggregation", "coverage", "provenance"]);
+		expect(latest).toHaveLength(4);
+		expect(latest.map((r) => r.kind).sort()).toEqual(["aggregation", "coverage", "pairing", "provenance"]);
 
 		// 修正账本值后重跑对账：latest 取 id 最大的一条，门禁放行（作业保持 open 属正常）
 		reg.recordMetric(run.run_key, "weakness_total", 2 / 3, { reviseReason: "对账修正" });
 		const summary2 = runReconciliations(reg, reg.getJob(job.id)!);
 		expect(summary2.pass).toBe(true);
 		expect(summary2.failed).toEqual([]);
-		expect(reg.listReconciliations({ jobId: job.id })).toHaveLength(6);
+		expect(reg.listReconciliations({ jobId: job.id })).toHaveLength(8);
 		expect(reg.latestReconciliations(job.id).every((r) => r.status === "pass")).toBe(true);
 		expect(jobCompletionGate(reg, run.run_key)).toBeUndefined();
 		expect(reg.getJob(job.id)?.status).toBe("open");
@@ -431,6 +446,63 @@ describe("jobs ledger", () => {
 		expect(reg.listActivity({}).map((a) => a.action)).toContain("job.reconcile");
 		reg.close();
 		rmSync(dir, { recursive: true, force: true });
+	});
+
+	test("pairingReconcile: pairs both audits by request id; requires receipts, header fingerprint and both probes", () => {
+		const { reg, dir } = freshRegistry();
+		setupCatalog(reg, dir);
+		const run = registerControlledRun(reg, "pair");
+		const job = reg.declareJob(run.run_key, baseSpec());
+		const fp = "b".repeat(64);
+		const proxyRows = (extra: unknown[] = []) => [
+			{ request_id: "r1", role: "judge", ok: true, status: 200, upstream_status: 200, upstream_id: "u1", response_sha256: "s1", upstream_header_names_sha256: fp },
+			...extra,
+			{ role: "probe", probe: "upstream-reject", ok: false, status: 400, upstream_status: 400 },
+			{ role: "probe", probe: "upstream-unreachable", ok: false, status: 502 },
+		];
+		const clientRows = (receipt: Record<string, unknown>) => [
+			{ role: "judge", ok: true, receipt: { request_id: "r1", http_status: 200, upstream_id: "u1", response_sha256: "s1", upstream_header_names_sha256: fp, ...receipt } },
+		];
+
+		writeAuditFile(reg, run.run_key, proxyRows());
+		writeClientAuditFile(reg, run.run_key, clientRows({}));
+		expect(pairingReconcile(reg, job).status).toBe("pass");
+
+		// 客户端回执缺少上游响应头指纹：无法核对非响应体字段，fail
+		writeClientAuditFile(reg, run.run_key, clientRows({ upstream_header_names_sha256: undefined }));
+		const missing = pairingReconcile(reg, job);
+		expect(missing.status).toBe("fail");
+		expect(missing.note).toContain("响应头指纹");
+
+		// 代理多一条测量行：配不上对，fail
+		writeAuditFile(
+			reg,
+			run.run_key,
+			proxyRows([
+				{ request_id: "r9", role: "judge", ok: true, status: 200, upstream_status: 200, upstream_id: "u9", response_sha256: "s9", upstream_header_names_sha256: fp },
+			]),
+		);
+		writeClientAuditFile(reg, run.run_key, clientRows({}));
+		const unpaired = pairingReconcile(reg, job);
+		expect(unpaired.status).toBe("fail");
+		expect(unpaired.note).toContain("配对不完整");
+
+		// 回执不一致：状态码不同，fail
+		writeAuditFile(reg, run.run_key, proxyRows());
+		writeClientAuditFile(reg, run.run_key, clientRows({ http_status: 500 }));
+		const mismatch = pairingReconcile(reg, job);
+		expect(mismatch.status).toBe("fail");
+		expect(mismatch.note).toContain("回执");
+
+		// 缺少 502 探测行：上游不可达路径未观测，fail
+		writeAuditFile(reg, run.run_key, [
+			{ request_id: "r1", role: "judge", ok: true, status: 200, upstream_status: 200, upstream_id: "u1", response_sha256: "s1", upstream_header_names_sha256: fp },
+			{ role: "probe", probe: "upstream-reject", ok: false, status: 400, upstream_status: 400 },
+		]);
+		writeClientAuditFile(reg, run.run_key, clientRows({}));
+		const no502 = pairingReconcile(reg, job);
+		expect(no502.status).toBe("fail");
+		expect(no502.note).toContain("502");
 	});
 
 	test("tier: LAB_TIER=controlled registers a controlled run; unset defaults to exploratory; explicit input wins over env", () => {

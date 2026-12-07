@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import { tmpdir } from "node:os";
@@ -57,9 +58,15 @@ async function startStub(): Promise<{
 			lastRequest.url = req.url;
 			lastRequest.authorization = req.headers.authorization;
 			lastRequest.body = body;
-			res.statusCode = 200;
 			res.setHeader("content-type", "application/json");
-			res.end(JSON.stringify({ model: "judge-a", choices: [{ message: { content: "ok" } }] }));
+			// 缺少 messages 的请求按上游的参数校验失败处理：请求到达了上游，被上游以 400 拒绝
+			if (!(JSON.parse(body) as { messages?: unknown }).messages) {
+				res.statusCode = 400;
+				res.end(JSON.stringify({ error: { message: "missing messages", type: "invalid_request_error" } }));
+				return;
+			}
+			res.statusCode = 200;
+			res.end(JSON.stringify({ id: "chatcmpl-stub-1", model: "judge-a", choices: [{ message: { content: "ok" } }] }));
 		});
 	});
 	await listen(server);
@@ -84,15 +91,24 @@ function readJsonl(path: string): Record<string, unknown>[] {
 		.map((l) => JSON.parse(l) as Record<string, unknown>);
 }
 
-function callViaProxy(handle: ProxyHandle, model: string, token?: string): Promise<Response> {
+function callViaProxy(
+	handle: ProxyHandle,
+	model: string,
+	token?: string,
+	payload: Record<string, unknown> = { messages: [{ role: "user", content: "hi" }] },
+): Promise<Response> {
 	return fetch(`http://127.0.0.1:${handle.port}/v1/chat/completions`, {
 		method: "POST",
 		headers: {
 			authorization: `Bearer ${token ?? handle.token}`,
 			"content-type": "application/json",
 		},
-		body: JSON.stringify({ model, messages: [{ role: "user", content: "hi" }] }),
+		body: JSON.stringify({ model, ...payload }),
 	});
+}
+
+function sha256Hex(data: Buffer): string {
+	return createHash("sha256").update(data).digest("hex");
 }
 
 describe("instrument proxy", () => {
@@ -109,7 +125,8 @@ describe("instrument proxy", () => {
 
 		const resp = await callViaProxy(handle, "judge-a");
 		expect(resp.status).toBe(200);
-		const body = (await resp.json()) as { model?: string; choices?: { message?: { content?: string } }[] };
+		const raw = Buffer.from(await resp.arrayBuffer());
+		const body = JSON.parse(raw.toString("utf-8")) as { id?: string; model?: string; choices?: { message?: { content?: string } }[] };
 		expect(body.model).toBe("judge-a");
 		expect(body.choices?.[0]?.message?.content).toBe("ok");
 		// 透传校验：authorization 原样到达上游，/v1 前缀剥离后转发到 <baseUrl>/chat/completions
@@ -126,6 +143,73 @@ describe("instrument proxy", () => {
 			ok: true,
 		});
 		expect(lines[0].violation).toBeUndefined();
+		// 逐调用配对与上游回执：request_id 由代理生成并经响应头回给调用方，两侧凭它配对；
+		// 上游状态码、上游响应体 id、回给调用方的字节摘要都随行记录，调用方可以逐条核对
+		const requestId = resp.headers.get("x-lab-request-id");
+		expect(requestId).toMatch(/^[0-9a-f]{24}$/);
+		expect(lines[0]).toMatchObject({
+			request_id: requestId,
+			seq: 1,
+			status: 200,
+			upstream_status: 200,
+			upstream_id: "chatcmpl-stub-1",
+			response_sha256: sha256Hex(raw),
+			endpoint: `${stub.url}/chat/completions`,
+		});
+	});
+
+	test("two calls: request ids are distinct, seq follows arrival order, one line per request", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "pi-lab-proxy-run-"));
+		tempDirs.push(dir);
+		const stub = await startStub();
+		const handle = await startInstrumentProxy({
+			runKey: "r1b",
+			runsRoot: dir,
+			allowed: [{ model: "judge-a", catalogId: "inst-judge", targetBaseUrl: stub.url }],
+		});
+		proxyHandles.push(handle);
+
+		const first = await callViaProxy(handle, "judge-a");
+		const second = await callViaProxy(handle, "judge-a");
+		const lines = readJsonl(handle.logPath);
+		expect(lines).toHaveLength(2);
+		expect(lines[0].request_id).toBe(first.headers.get("x-lab-request-id"));
+		expect(lines[1].request_id).toBe(second.headers.get("x-lab-request-id"));
+		expect(lines[0].request_id).not.toBe(lines[1].request_id);
+		expect([lines[0].seq, lines[1].seq]).toEqual([1, 2]);
+	});
+
+	test("upstream 400 passes through: ok:false with upstream_status, request id echoed, no violation", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "pi-lab-proxy-run-"));
+		tempDirs.push(dir);
+		const stub = await startStub();
+		const handle = await startInstrumentProxy({
+			runKey: "r1c",
+			runsRoot: dir,
+			allowed: [{ model: "judge-a", catalogId: "inst-judge", targetBaseUrl: stub.url, role: "judge" }],
+		});
+		proxyHandles.push(handle);
+
+		// 请求到达了上游并被上游拒绝：审计行记失败而非违规，调用方凭响应头的 request_id 可以配对
+		const resp = await callViaProxy(handle, "judge-a", undefined, {});
+		expect(resp.status).toBe(400);
+		const raw = Buffer.from(await resp.arrayBuffer());
+		expect(stub.lastRequest.body).toContain('"model":"judge-a"');
+		const lines = readJsonl(handle.logPath);
+		expect(lines).toHaveLength(1);
+		expect(lines[0]).toMatchObject({
+			request_id: resp.headers.get("x-lab-request-id"),
+			role: "judge",
+			declared_model: "judge-a",
+			status: 400,
+			upstream_status: 400,
+			upstream_id: null,
+			response_model: null,
+			response_sha256: sha256Hex(raw),
+			ok: false,
+		});
+		expect(lines[0].violation).toBeUndefined();
+		expect(String(lines[0].note)).toContain("missing messages");
 	});
 
 	test("undeclared model: 403 with declared-instrument error; jsonl records violation line", async () => {
@@ -141,7 +225,8 @@ describe("instrument proxy", () => {
 
 		const resp = await callViaProxy(handle, "judge-b");
 		expect(resp.status).toBe(403);
-		const body = (await resp.json()) as { error?: { message?: string } };
+		const raw = Buffer.from(await resp.arrayBuffer());
+		const body = JSON.parse(raw.toString("utf-8")) as { error?: { message?: string } };
 		expect(body.error?.message).toContain("未在作业声明中");
 		expect(body.error?.message).toContain("judge-b");
 		expect(stub.lastRequest.body).toBe("");
@@ -155,6 +240,14 @@ describe("instrument proxy", () => {
 			endpoint: null,
 			ok: false,
 			violation: true,
+		});
+		// 拒绝也带 request_id：调用方可以把被拒绝的请求与代理的违规行配对；请求没有到达上游
+		expect(lines[0]).toMatchObject({
+			request_id: resp.headers.get("x-lab-request-id"),
+			status: 403,
+			upstream_status: null,
+			upstream_id: null,
+			response_sha256: sha256Hex(raw),
 		});
 	});
 
@@ -171,14 +264,20 @@ describe("instrument proxy", () => {
 
 		const resp = await callViaProxy(handle, "judge-a", "wrong-token");
 		expect(resp.status).toBe(401);
+		const raw = Buffer.from(await resp.arrayBuffer());
 		expect(stub.lastRequest.body).toBe("");
 
 		const lines = readJsonl(handle.logPath);
 		expect(lines).toHaveLength(1);
 		expect(lines[0]).toMatchObject({
+			request_id: resp.headers.get("x-lab-request-id"),
 			run_key: "r3",
 			declared_model: null,
 			response_model: null,
+			status: 401,
+			upstream_status: null,
+			upstream_id: null,
+			response_sha256: sha256Hex(raw),
 			ok: false,
 			violation: true,
 		});
@@ -207,10 +306,14 @@ describe("instrument proxy", () => {
 		const lines = readJsonl(handle.logPath);
 		expect(lines).toHaveLength(1);
 		expect(lines[0]).toMatchObject({
+			request_id: resp.headers.get("x-lab-request-id"),
 			run_key: "r4",
 			declared_model: "judge-a",
 			response_model: null,
 			endpoint: `${dead.url}/chat/completions`,
+			status: 502,
+			upstream_status: null,
+			upstream_id: null,
 			ok: false,
 		});
 		expect(String(lines[0].note)).toContain("上游错误");
@@ -255,10 +358,12 @@ describe("instrument proxy", () => {
 			expect(resp.status).toBe(200);
 			const body = (await resp.json()) as { model?: string };
 			expect(body.model).toBe("judge-a");
-			// 审计落在 runDir/audit/instrument_calls.jsonl
+			// 审计落在 runDir/audit/instrument_calls.jsonl；前两行是调度方发出的探测
 			const lines = readJsonl(join(reg.runsRoot, run.run_key, "audit", "instrument_calls.jsonl"));
-			expect(lines).toHaveLength(1);
-			expect(lines[0]).toMatchObject({ declared_model: "judge-a", response_model: "judge-a", ok: true });
+			expect(lines).toHaveLength(3);
+			expect(lines[0]).toMatchObject({ role: "probe", probe: "upstream-reject" });
+			expect(lines[1]).toMatchObject({ role: "probe", probe: "upstream-unreachable", status: 502 });
+			expect(lines[2]).toMatchObject({ declared_model: "judge-a", response_model: "judge-a", ok: true });
 			return env;
 		});
 		expect(seen.LAB_RUN_KEY).toBe(run.run_key);
@@ -339,7 +444,8 @@ describe("instrument proxy", () => {
 				body: JSON.stringify({ model: "judge-b", messages: [{ role: "user", content: "hi" }] }),
 			});
 			expect(resp.status).toBe(403);
-			expect(stub.lastRequest.body).toBe("");
+			// 探测行先到达上游（模型为 judge-a），未声明的 judge-b 从未到达
+			expect(stub.lastRequest.body).not.toContain("judge-b");
 		});
 		// 403 落下的违规行被对账读到：provenance fail，violation 明细点名行号
 		const job = reg.getJobByRun(run.run_key);
@@ -349,7 +455,8 @@ describe("instrument proxy", () => {
 		expect(recon.note).toContain("违规");
 		const actual = recon.actual as { violations: { line: number; reason: string }[] };
 		expect(actual.violations).toHaveLength(1);
-		expect(actual.violations[0].line).toBe(1);
+		// 调度方的两次探测先于本请求落账，违规行是第 3 行
+		expect(actual.violations[0].line).toBe(3);
 	});
 
 	test("stop releases the port: further connections refused and the port can be bound again", async () => {

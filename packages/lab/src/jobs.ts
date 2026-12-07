@@ -1,17 +1,18 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { stableStringify } from "./fingerprint.ts";
+import { PROBE_ROLE } from "./instrument-proxy.ts";
 import type { JobRow, JobSpecInput, LabRegistry, ReconciliationRow } from "./store.ts";
 
 /**
- * 受控作业对账纯函数层：coverage（场景覆盖）、aggregation（聚合重算）、provenance（仪器溯源）
- * 三类对账各产出一条可复算的判定并经 registry 方法落账。完成门禁 fail-closed——
- * controlled run 缺作业、缺对账或有 fail 判定都阻止标记完成；对账可重复执行，
- * 门禁只看每个 kind 的最新判定。
+ * 受控作业对账纯函数层：coverage（场景覆盖）、aggregation（聚合重算）、provenance（仪器溯源）、
+ * pairing（两侧审计按请求标识配对）四类对账各产出一条可复算的判定并经 registry 方法落账。
+ * 完成门禁 fail-closed——controlled run 缺作业、缺对账或有 fail 判定都阻止标记完成；
+ * 对账可重复执行，门禁只看每个 kind 的最新判定。
  */
 
 export interface ReconResult {
-	kind: "coverage" | "aggregation" | "provenance";
+	kind: "coverage" | "aggregation" | "provenance" | "pairing";
 	status: "pass" | "fail";
 	expected?: unknown;
 	actual?: unknown;
@@ -247,10 +248,10 @@ export function provenanceReconcile(reg: LabRegistry, job: JobRow): ReconResult 
 	};
 }
 
-/** 依次执行三类对账，每条判定经 addReconciliation 落账后汇总为总判定 */
+/** 依次执行四类对账，每条判定经 addReconciliation 落账后汇总为总判定 */
 export function runReconciliations(reg: LabRegistry, job: JobRow): ReconSummary {
 	const results: ReconResult[] = [];
-	for (const reconcile of [coverageReconcile, aggregationReconcile, provenanceReconcile]) {
+	for (const reconcile of [coverageReconcile, aggregationReconcile, provenanceReconcile, pairingReconcile]) {
 		const result = reconcile(reg, job);
 		reg.addReconciliation({
 			jobId: job.id,
@@ -285,7 +286,7 @@ export function jobCompletionGate(reg: LabRegistry, runKey: string): { block: tr
 	}
 	const latest = reg.latestReconciliations(job.id);
 	const gaps: string[] = [];
-	for (const kind of ["coverage", "aggregation", "provenance"] as const) {
+	for (const kind of ["coverage", "aggregation", "provenance", "pairing"] as const) {
 		const row: ReconciliationRow | undefined = latest.find((r) => r.kind === kind);
 		if (!row) gaps.push(`${kind}: 未对账`);
 		else if (row.status !== "pass") gaps.push(`${kind}: 对账 fail（${row.note ?? "无备注"}）`);
@@ -298,4 +299,146 @@ export function jobCompletionGate(reg: LabRegistry, runKey: string): { block: tr
 	}
 	// 三类对账全部 pass 即放行；作业保持 open 属正常（评测结束后 closed 非完成必需）
 	return undefined;
+}
+
+/** 读一份 JSONL 审计：文件不存在返回 undefined，坏行记为占位行由调用方计为违规 */
+function readAuditLines(path: string): Record<string, unknown>[] | undefined {
+	if (!existsSync(path)) return undefined;
+	const rows: Record<string, unknown>[] = [];
+	for (const line of readFileSync(path, "utf-8").split("\n")) {
+		const trimmed = line.trim();
+		if (!trimmed) continue;
+		try {
+			const parsed = JSON.parse(trimmed) as unknown;
+			rows.push(parsed && typeof parsed === "object" ? (parsed as Record<string, unknown>) : { __parse_error: true });
+		} catch {
+			rows.push({ __parse_error: true });
+		}
+	}
+	return rows;
+}
+
+function str(value: unknown): string | null {
+	return typeof value === "string" && value.length > 0 ? value : null;
+}
+
+/** 两侧审计配对：客户端审计里的 receipt 与代理审计行按 request_id 一一对应，
+ *  逐条比较状态码、上游响应体 id、响应体 sha256 与上游响应头指纹；代理判定为 probe 的行
+ *  由调度方发出，不要求客户端配对，但必须观测到上游拒绝与 502 不可达两种探测。 */
+export function pairingReconcile(reg: LabRegistry, job: JobRow): ReconResult {
+	const spec = JSON.parse(job.spec) as JobSpecInput;
+	const fail = (note: string, actual?: unknown): ReconResult => ({ kind: "pairing", status: "fail", note, actual });
+	if (spec.instruments.length === 0) {
+		return { kind: "pairing", status: "pass", expected: { probes: 0 }, note: "作业未声明仪器，无配对项" };
+	}
+	const runDir = reg.runDir(job.run_key);
+	const clientRel = spec.pairing?.client_audit ?? "audit/instrument_calls.eval.jsonl";
+	const proxyRel = spec.pairing?.proxy_audit ?? "audit/instrument_calls.jsonl";
+	const proxyRows = readAuditLines(join(runDir, proxyRel));
+	if (!proxyRows) return fail(`代理审计不可读：${proxyRel} 不存在`);
+	const clientRows = readAuditLines(join(runDir, clientRel));
+	if (!clientRows) return fail(`客户端审计不可读：${clientRel} 不存在`);
+	const badLines =
+		proxyRows.filter((r) => r.__parse_error === true).length + clientRows.filter((r) => r.__parse_error === true).length;
+	const violations = proxyRows.filter((r) => r.violation === true).length;
+	const probeRows = proxyRows.filter((r) => r.role === PROBE_ROLE);
+	const measured = proxyRows.filter((r) => r.role !== PROBE_ROLE && r.__parse_error !== true);
+	const byId = new Map<string, Record<string, unknown>>();
+	const duplicateIds: string[] = [];
+	for (const row of measured) {
+		const id = str(row.request_id);
+		if (!id) {
+			duplicateIds.push("代理行缺少 request_id");
+			continue;
+		}
+		if (byId.has(id)) {
+			duplicateIds.push(`代理审计重复的 request_id：${id}`);
+			continue;
+		}
+		byId.set(id, row);
+	}
+	const clientById = new Map<string, Record<string, unknown>>();
+	const clientWithoutId: string[] = [];
+	for (const row of clientRows) {
+		if (row.__parse_error === true) continue;
+		const receipt = (row.receipt ?? {}) as Record<string, unknown>;
+		const id = str(receipt.request_id);
+		if (!id) {
+			clientWithoutId.push("客户端记录缺少 receipt.request_id");
+			continue;
+		}
+		if (!clientById.has(id)) clientById.set(id, receipt);
+	}
+	const proxyOnly = [...byId.keys()].filter((id) => !clientById.has(id));
+	const clientOnly = [...clientById.keys()].filter((id) => !byId.has(id));
+	const receiptMismatch: string[] = [];
+	const missingFingerprint: string[] = [];
+	let matched = 0;
+	for (const [id, proxyRow] of byId) {
+		const receipt = clientById.get(id);
+		if (!receipt) continue;
+		const same =
+			proxyRow.status === receipt.http_status &&
+			(proxyRow.upstream_id ?? null) === (receipt.upstream_id ?? null) &&
+			proxyRow.response_sha256 === receipt.response_sha256;
+		if (!same) {
+			receiptMismatch.push(id);
+			continue;
+		}
+		const fingerprint = str(receipt.upstream_header_names_sha256);
+		if (!fingerprint) {
+			missingFingerprint.push(id);
+			continue;
+		}
+		if (fingerprint !== proxyRow.upstream_header_names_sha256) {
+			receiptMismatch.push(id);
+			continue;
+		}
+		matched += 1;
+	}
+	const unreachableProbe = probeRows.some((r) => r.status === 502);
+	const rejectedProbe = probeRows.some((r) => typeof r.status === "number" && r.status >= 400 && r.status !== 502);
+	const expected = {
+		receipts: ["http_status", "upstream_id", "response_sha256", "upstream_header_names_sha256"],
+		probes: { upstream_reject: 1, upstream_unreachable: 1 },
+	};
+	const actual = {
+		proxy_measured_rows: measured.length,
+		client_rows: clientById.size,
+		matched,
+		proxy_only: proxyOnly.length,
+		client_only: clientOnly.length,
+		client_without_id: clientWithoutId.length,
+		duplicate_ids: duplicateIds.length,
+		receipt_mismatch: receiptMismatch.length,
+		missing_fingerprint: missingFingerprint.length,
+		bad_lines: badLines,
+		violations,
+		probe_rows: probeRows.length,
+		probe_unreachable_502: unreachableProbe,
+		probe_upstream_reject: rejectedProbe,
+	};
+	const problems: string[] = [];
+	if (badLines > 0) problems.push(`有 ${badLines} 行审计无法解析`);
+	if (violations > 0) problems.push(`代理审计有 ${violations} 行违规`);
+	if (duplicateIds.length) problems.push(duplicateIds.slice(0, 3).join("；"));
+	if (proxyOnly.length || clientOnly.length || clientWithoutId.length) {
+		problems.push(
+			`配对不完整：仅代理 ${proxyOnly.length} 条，仅客户端 ${clientOnly.length} 条，客户端缺标识 ${clientWithoutId.length} 条`,
+		);
+	}
+	if (receiptMismatch.length) problems.push(`回执与代理审计不一致 ${receiptMismatch.length} 条：${receiptMismatch.slice(0, 3).join("，")}`);
+	if (missingFingerprint.length) {
+		problems.push(`客户端回执缺少上游响应头指纹 ${missingFingerprint.length} 条（脚本需按代理同一算法计算 upstream_header_names_sha256）`);
+	}
+	if (!rejectedProbe) problems.push("没有观测到上游拒绝的探测行");
+	if (!unreachableProbe) problems.push("没有观测到 502 上游不可达的探测行");
+	if (problems.length > 0) return { kind: "pairing", status: "fail", expected, actual, note: problems.join("；") };
+	return {
+		kind: "pairing",
+		status: "pass",
+		expected,
+		actual,
+		note: `两侧审计按请求标识配对 ${matched} 条，回执与上游响应头指纹逐条一致；探测覆盖上游拒绝与 502 不可达两类`,
+	};
 }
