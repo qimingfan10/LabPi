@@ -80,14 +80,19 @@ export async function verifyRun(
 	const scriptToRun = snapshotScript ?? spec.script;
 
 	// 复核重跑与执行期共用同一份受控环境（withInstrumentProxy）：controlled 作业按
-	// spec + catalog 重建仪器代理，exploratory 只注入 run 标识——复核与执行看到的约束一致
-	const rerun = await withInstrumentProxy(registry, runKey, (env) =>
-		runPythonScript(scriptToRun, spec.args ?? [], {
-			timeoutMs: (spec.timeoutSec ?? 1800) * 1000,
-			logDir: join(registry.runsRoot, runKey, "verify"),
-			cwd,
-			env,
-		}),
+	// spec + catalog 重建仪器代理，exploratory 只注入 run 标识——复核与执行看到的约束一致。
+	// 探测只在执行阶段发出：复核是零调用阶段，重复探测会改动已被快照锚定的代理审计。
+	const rerun = await withInstrumentProxy(
+		registry,
+		runKey,
+		(env) =>
+			runPythonScript(scriptToRun, spec.args ?? [], {
+				timeoutMs: (spec.timeoutSec ?? 1800) * 1000,
+				logDir: join(registry.runsRoot, runKey, "verify"),
+				cwd,
+				env,
+			}),
+		{ probes: false },
 	);
 	if (!rerun.ok) {
 		const note = `复核重跑失败（${rerun.reason}，exit=${rerun.exitCode}）：指标可信度存疑，需排查后重新验证。日志 ${rerun.logRelPath}`;

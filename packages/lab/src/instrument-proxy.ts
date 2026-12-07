@@ -468,6 +468,7 @@ export async function withInstrumentProxy<T>(
 	reg: LabRegistry,
 	runKey: string,
 	fn: (env: Record<string, string>) => Promise<T> | T,
+	opts: { probes?: boolean } = {},
 ): Promise<T> {
 	const run = reg.getRun(runKey);
 	if (!run) throw new Error(`run 不存在: ${runKey}`);
@@ -488,8 +489,9 @@ export async function withInstrumentProxy<T>(
 		}
 	}
 	const handle = await startInstrumentProxy({ runKey, runsRoot: reg.runsRoot, allowed });
-	// 探测由调度方发出，独立于被测脚本：一次上游拒绝，一次上游不可达（502 分支）
-	if (allowed.length > 0) {
+	// 探测由调度方发出，独立于被测脚本：一次上游拒绝，一次上游不可达（502 分支）。
+	// 复核重跑是零调用阶段，不重复发探测，否则会改动已被快照锚定的代理审计。
+	if (opts.probes !== false && allowed.length > 0) {
 		const probeUrl = `http://127.0.0.1:${handle.port}/v1/chat/completions`;
 		const fire = async (mode: ProbeMode, body: unknown): Promise<void> => {
 			try {

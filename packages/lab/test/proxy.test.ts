@@ -377,6 +377,42 @@ describe("instrument proxy", () => {
 		expect(expEnv.LAB_RUNS_ROOT).toBe(reg.runsRoot);
 	});
 
+	test("withInstrumentProxy: probes disabled adds no probe rows", async () => {
+		const { reg } = freshRegistry();
+		const stub = await startStub();
+		reg.addCatalogEntry({ id: "inst-judge", kind: "instrument", ref: stub.url, model: "judge-a" });
+		reg.createLine("ctl2");
+		process.env.LAB_TIER = "controlled";
+		const run = reg.registerRun({ lineId: "ctl2" });
+		delete process.env.LAB_TIER;
+		const spec: JobSpecInput = {
+			populations: [{ id: "pop-main", kind: "held_out", members: ["sc-001"] }],
+			instruments: [{ role: "judge", catalog_id: "inst-judge" }],
+			aggregate: { stat: "mean", over: "score", metric: "weakness_total" },
+		};
+		reg.declareJob(run.run_key, spec);
+		await withInstrumentProxy(
+			reg,
+			run.run_key,
+			async (env) => {
+				const resp = await fetch(`${env.LAB_INSTRUMENT_BASE_URL}/chat/completions`, {
+					method: "POST",
+					headers: {
+						authorization: `Bearer ${env.LAB_INSTRUMENT_TOKEN}`,
+						"content-type": "application/json",
+					},
+					body: JSON.stringify({ model: "judge-a", messages: [{ role: "user", content: "hi" }] }),
+				});
+				expect(resp.status).toBe(200);
+			},
+			{ probes: false },
+		);
+		// 复核阶段禁用探测：审计里只有脚本自己的调用，代理审计不被追加
+		const lines = readJsonl(join(reg.runsRoot, run.run_key, "audit", "instrument_calls.jsonl"));
+		expect(lines).toHaveLength(1);
+		expect(lines[0]).toMatchObject({ declared_model: "judge-a", ok: true });
+	});
+
 	// 端到端组合面：真实代理产出的审计行直接喂给 provenanceReconcile（chair 清单④）。
 	// allowed 由 withInstrumentProxy 按 spec.instruments.role 对照目录构建，role 来自声明映射，
 	// 夹具不手写 role——防止单元夹具再次掩盖审计行 schema 缺陷（M5 两路冒烟各自发现的缺陷）。
