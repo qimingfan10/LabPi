@@ -67,6 +67,7 @@ export const LAB_TOOL_NAMES = [
 	"lab_eval_run_python",
 	"lab_verify_run",
 	"lab_line_resume",
+	"lab_line_unlock",
 	"lab_activity",
 	"lab_worker_spawn",
 	"lab_worker_status",
@@ -250,10 +251,10 @@ export function labBeforeToolCheck(
 				reason: `本进程是绑定实验线「${boundLine}」的 worker：禁止把 run 登记到其他线（${a.line_id}）。这是单一写入者约束，保证各方向数据不混杂。`,
 			};
 		}
-		if (toolName === "lab_fork_line" || toolName === "lab_worker_spawn") {
+		if (toolName === "lab_fork_line" || toolName === "lab_worker_spawn" || toolName === "lab_line_unlock") {
 			return {
 				block: true,
-				reason: "worker 进程不做路由操作（分叉实验线或派生 worker 由 router 会话执行）。",
+				reason: "worker 进程不做路由操作（分叉实验线、派生 worker 与强制释放线锁由 router 会话执行）。",
 			};
 		}
 		if (ROUTER_ONLY_DIRECTIONS.has(toolName)) {
@@ -278,6 +279,7 @@ export function labBeforeToolCheck(
 				"lab_council_verdict",
 				"lab_fork_line",
 				"lab_worker_spawn",
+				"lab_line_unlock",
 			],
 			chair: [
 				"lab_register_run",
@@ -289,8 +291,9 @@ export function labBeforeToolCheck(
 				"lab_council_post",
 				"lab_fork_line",
 				"lab_worker_spawn",
+				"lab_line_unlock",
 			],
-			executor: ["lab_council_verdict"],
+			executor: ["lab_council_verdict", "lab_line_unlock"],
 		};
 			const denied = DENY[role];
 			if (denied?.includes(toolName)) {
@@ -1244,6 +1247,19 @@ export function createLabToolDefinitions(cwd: string): LabToolDef[] {
 			}),
 			async execute(_id, params) {
 				return json(reg().resumeLine(params.line_id, params.note));
+			},
+		}),
+		defineTool({
+			name: "lab_line_unlock",
+			label: "Force release stale line lock",
+			description:
+				"Force-release a line lock whose holder process was confirmed dead (check the pid outside this tool first). The lease would otherwise keep the line blocked until the 90-minute TTL expires. Router-side operation; requires a note stating how the holder was confirmed dead.",
+			parameters: Type.Object({
+				line_id: Type.String(),
+				note: Type.String({ description: "How the holder process was confirmed dead, e.g. tasklist output" }),
+			}),
+			async execute(_id, params) {
+				return json(reg().forceReleaseLineLock(params.line_id, params.note));
 			},
 		}),
 		defineTool({
