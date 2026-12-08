@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, test } from "vitest";
 import { provenanceReconcile } from "../src/jobs.ts";
-import { type ProxyHandle, startInstrumentProxy, withInstrumentProxy } from "../src/instrument-proxy.ts";
+import { computeProxyIdentity, PROBE_HEADER, type ProxyHandle, startInstrumentProxy, withInstrumentProxy } from "../src/instrument-proxy.ts";
 import { type JobSpecInput, LabRegistry } from "../src/store.ts";
 
 // 全局兜底清理：停代理、关 stub 上游、关账本、删临时目录，保证 vitest 可立即退出
@@ -46,9 +46,9 @@ function freshRegistry(): { reg: LabRegistry; dir: string } {
 async function startStub(): Promise<{
 	server: Server;
 	url: string;
-	lastRequest: { url?: string; authorization?: string; body: string };
+	lastRequest: { url?: string; authorization?: string; body: string; apiKey?: string };
 }> {
-	const lastRequest: { url?: string; authorization?: string; body: string } = { body: "" };
+	const lastRequest: { url?: string; authorization?: string; body: string; apiKey?: string } = { body: "" };
 	const server: Server = createServer((req, res) => {
 		let body = "";
 		req.on("data", (c: Buffer) => {
@@ -57,6 +57,7 @@ async function startStub(): Promise<{
 		req.on("end", () => {
 			lastRequest.url = req.url;
 			lastRequest.authorization = req.headers.authorization;
+			lastRequest.apiKey = typeof req.headers["x-api-key"] === "string" ? req.headers["x-api-key"] : undefined;
 			lastRequest.body = body;
 			res.setHeader("content-type", "application/json");
 			// 缺少 messages 的请求按上游的参数校验失败处理：请求到达了上游，被上游以 400 拒绝
@@ -514,6 +515,50 @@ describe("instrument proxy", () => {
 		} finally {
 			reborn.closeAllConnections();
 			reborn.close();
+		}
+	});
+
+	test("proxy writes an identity file at startup and attaches the declared key to probe forwarding only", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "pi-lab-proxy-run-"));
+		tempDirs.push(dir);
+		const stub = await startStub();
+		const handle = await startInstrumentProxy({
+			runKey: "r-id",
+			runsRoot: join(dir, "runs"),
+			allowed: [{ model: "judge-a", catalogId: "inst-a", targetBaseUrl: stub.url, role: "judge" }],
+			probeAuth: { header: "x-api-key", value: "secret-key" },
+		});
+		try {
+			// 身份文件：dist 与源码哈希在代理启动时写入，供对账与事后核验
+			const identity = JSON.parse(readFileSync(handle.identityPath, "utf-8")) as Record<string, unknown>;
+			expect(identity.run_key).toBe("r-id");
+			expect(identity.dist_sha256).toMatch(/^[0-9a-f]{64}$/);
+			expect(identity.source_sha256).toMatch(/^[0-9a-f]{64}$/);
+			const expectedIdentity = computeProxyIdentity("r-id");
+			expect(identity.dist_sha256).toBe(expectedIdentity.dist_sha256);
+			expect(identity.source_sha256).toBe(expectedIdentity.source_sha256);
+
+			// 探测请求由调度方发出，不带被测方的密钥；代理按作业声明补上
+			const probe = await fetch(`http://127.0.0.1:${handle.port}/v1/chat/completions`, {
+				method: "POST",
+				headers: { authorization: `Bearer ${handle.token}`, "content-type": "application/json", [PROBE_HEADER]: "upstream-reject" },
+				body: JSON.stringify({ model: "judge-a" }),
+			});
+			expect(probe.status).toBe(400);
+			expect(stub.lastRequest.apiKey).toBe("secret-key");
+			// 普通调用不走补全逻辑：客户端自带的头优先，缺头时也不补
+			const normal = await callViaProxy(handle, "judge-a");
+			expect(normal.status).toBe(200);
+			expect(stub.lastRequest.apiKey).toBeUndefined();
+			const rows = readJsonl(handle.logPath);
+			expect(rows.map((r) => [r.role, r.probe, r.status])).toEqual([
+				["probe", "upstream-reject", 400],
+				["judge", null, 200],
+			]);
+		} finally {
+			handle.stop();
+			for (const server of stubServers.slice()) server.close();
+			stubServers.length = 0;
 		}
 	});
 });

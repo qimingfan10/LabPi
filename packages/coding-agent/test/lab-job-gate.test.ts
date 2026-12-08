@@ -329,7 +329,7 @@ describe("lab job gate", () => {
 		expect(runsBlocked?.reason).toContain("exploratory");
 	});
 
-	test("reconcile_run lists the three kinds; job_get renders spec and reconciliation summary", async () => {
+	test("reconcile_run lists the four kinds; job_get renders spec and reconciliation summary", async () => {
 		process.env.LAB_TIER = "controlled";
 		const run = registerRun("job-line-5", "reconcile view fixture");
 		await tools.lab_job_declare.execute(
@@ -363,7 +363,12 @@ describe("lab job gate", () => {
 		const reconOut = payload(recon);
 		expect(reconOut.pass).toBe(true);
 		expect(reconOut.failed).toEqual([]);
-		expect(reconOut.results.map((r: { kind: string }) => r.kind)).toEqual(["coverage", "aggregation", "provenance"]);
+		expect(reconOut.results.map((r: { kind: string }) => r.kind)).toEqual([
+			"coverage",
+			"aggregation",
+			"provenance",
+			"pairing",
+		]);
 
 		const shown = await tools.lab_job_get.execute("t", { run_key: run.run_key }, undefined, undefined, ctx);
 		const shownText = (shown.content[0] as { text: string }).text;

@@ -342,6 +342,36 @@ export function pairingReconcile(reg: LabRegistry, job: JobRow): ReconResult {
 	if (!proxyRows) return fail(`代理审计不可读：${proxyRel} 不存在`);
 	const clientRows = readAuditLines(join(runDir, clientRel));
 	if (!clientRows) return fail(`客户端审计不可读：${clientRel} 不存在`);
+	// 代理身份：信任锚随 run 固定。受控作业声明了 proxy 就逐项核对身份文件；
+	// 未声明时 fail-closed，提示在作业声明里补上哈希与凭据文件。
+	const identityProblems: string[] = [];
+	const identityRel = "audit/proxy_identity.json";
+	let identity: Record<string, unknown> | null = null;
+	try {
+		identity = JSON.parse(readFileSync(join(runDir, identityRel), "utf-8")) as Record<string, unknown>;
+	} catch {
+		identity = null;
+	}
+	if (!spec.proxy) {
+		identityProblems.push(`作业未声明 proxy 指纹：请在 spec.proxy 写明 source_sha256 与 dist_sha256，代理启动时会写入 ${identityRel}`);
+	} else if (!spec.proxy.source_sha256) {
+		identityProblems.push("作业声明的 proxy 缺少 source_sha256：无法核对代理身份");
+	} else if (!identity) {
+		identityProblems.push(`代理身份文件缺失或不可解析：${identityRel}`);
+	} else {
+		if (spec.proxy.source_sha256 && identity.source_sha256 !== spec.proxy.source_sha256) {
+			identityProblems.push(
+				`代理源码哈希与作业声明不符：声明 ${String(spec.proxy.source_sha256).slice(0, 12)}…，实测 ${String(identity.source_sha256).slice(0, 12)}…`,
+			);
+		}
+		if (!spec.proxy.dist_sha256) {
+			identityProblems.push("作业声明的 proxy 缺少 dist_sha256：无法核对代理身份");
+		} else if (identity.dist_sha256 !== spec.proxy.dist_sha256) {
+			identityProblems.push(
+				`代理 dist 哈希与作业声明不符：声明 ${String(spec.proxy.dist_sha256).slice(0, 12)}…，实测 ${String(identity.dist_sha256).slice(0, 12)}…`,
+			);
+		}
+	}
 	const badLines =
 		proxyRows.filter((r) => r.__parse_error === true).length + clientRows.filter((r) => r.__parse_error === true).length;
 	const violations = proxyRows.filter((r) => r.violation === true).length;
@@ -386,7 +416,7 @@ export function pairingReconcile(reg: LabRegistry, job: JobRow): ReconResult {
 			? clientRow.receipt
 			: clientRow) as Record<string, unknown>;
 		const same =
-			proxyRow.status === receipt.http_status &&
+			proxyRow.status === (receipt.status ?? receipt.http_status) &&
 			(proxyRow.upstream_id ?? null) === (receipt.upstream_id ?? null) &&
 			proxyRow.response_sha256 === receipt.response_sha256 &&
 			bool(proxyRow.ok) === bool(receipt.ok ?? clientRow.ok);
@@ -405,11 +435,21 @@ export function pairingReconcile(reg: LabRegistry, job: JobRow): ReconResult {
 		}
 		matched += 1;
 	}
-	const unreachableProbe = probeRows.some((r) => r.status === 502);
-	const rejectedProbe = probeRows.some((r) => typeof r.status === "number" && r.status >= 400 && r.status !== 502);
+	const expectStatus = {
+		upstream_reject: spec.probes?.expect_status?.upstream_reject ?? 400,
+		upstream_unreachable: spec.probes?.expect_status?.upstream_unreachable ?? 502,
+	};
+	const rejectRows = probeRows.filter((r) => r.probe === "upstream-reject");
+	const unreachableRows = probeRows.filter((r) => r.probe === "upstream-unreachable");
+	const rejectStatus = rejectRows.map((r) => r.status);
+	const unreachableStatus = unreachableRows.map((r) => r.status);
+	const unreachableProbe = unreachableStatus.includes(expectStatus.upstream_unreachable);
+	const rejectedProbe = rejectStatus.includes(expectStatus.upstream_reject);
 	const expected = {
-		receipts: ["http_status", "upstream_id", "response_sha256", "ok", "upstream_header_names_sha256"],
+		receipts: ["status", "upstream_id", "response_sha256", "ok", "upstream_header_names_sha256"],
 		probes: { upstream_reject: 1, upstream_unreachable: 1 },
+		probe_status: expectStatus,
+		proxy: spec.proxy ?? null,
 	};
 	const actual = {
 		proxy_measured_rows: measured.length,
@@ -424,10 +464,12 @@ export function pairingReconcile(reg: LabRegistry, job: JobRow): ReconResult {
 		bad_lines: badLines,
 		violations,
 		probe_rows: probeRows.length,
+		probe_reject_status: rejectStatus,
+		probe_unreachable_status: unreachableStatus,
 		probe_unreachable_502: unreachableProbe,
 		probe_upstream_reject: rejectedProbe,
 	};
-	const problems: string[] = [];
+	const problems: string[] = [...identityProblems];
 	if (badLines > 0) problems.push(`有 ${badLines} 行审计无法解析`);
 	if (violations > 0) problems.push(`代理审计有 ${violations} 行违规`);
 	if (duplicateIds.length) problems.push(duplicateIds.slice(0, 3).join("；"));
@@ -440,14 +482,24 @@ export function pairingReconcile(reg: LabRegistry, job: JobRow): ReconResult {
 	if (missingFingerprint.length) {
 		problems.push(`客户端回执缺少上游响应头指纹 ${missingFingerprint.length} 条（脚本需按代理同一算法计算 upstream_header_names_sha256）`);
 	}
-	if (!rejectedProbe) problems.push("没有观测到上游拒绝的探测行");
-	if (!unreachableProbe) problems.push("没有观测到 502 上游不可达的探测行");
+	if (rejectRows.length !== 1) problems.push(`上游拒绝探测应为 1 行，实测 ${rejectRows.length} 行`);
+	if (unreachableRows.length !== 1) problems.push(`上游不可达探测应为 1 行，实测 ${unreachableRows.length} 行`);
+	if (!rejectedProbe) {
+		problems.push(
+			`上游拒绝探测的状态码与声明不符：期望 ${expectStatus.upstream_reject}，实测 ${rejectStatus.join(",") || "无"}`,
+		);
+	}
+	if (!unreachableProbe) {
+		problems.push(
+			`上游不可达探测的状态码与声明不符：期望 ${expectStatus.upstream_unreachable}，实测 ${unreachableStatus.join(",") || "无"}`,
+		);
+	}
 	if (problems.length > 0) return { kind: "pairing", status: "fail", expected, actual, note: problems.join("；") };
 	return {
 		kind: "pairing",
 		status: "pass",
 		expected,
 		actual,
-		note: `两侧审计按请求标识配对 ${matched} 条，回执与上游响应头指纹逐条一致；探测覆盖上游拒绝与 502 不可达两类`,
+		note: `两侧审计按请求标识配对 ${matched} 条，回执与上游响应头指纹逐条一致；探测状态码与声明一致（${expectStatus.upstream_reject} 与 ${expectStatus.upstream_unreachable}）；代理身份哈希与作业声明一致（source ${String(identity?.source_sha256).slice(0, 12)}…，dist ${String(identity?.dist_sha256).slice(0, 12)}…）`,
 	};
 }

@@ -320,6 +320,16 @@ export interface JobSpecInput {
 	data?: { catalog_id: string; path: string }[];
 	/** 配对对账的两侧审计文件，相对 runDir；缺省为客户端 eval 审计与代理审计 */
 	pairing?: { client_audit?: string; proxy_audit?: string };
+	/** 代理身份固定：代理启动时把自身 dist 与源码的 sha256 写入 audit/proxy_identity.json；
+	 *  受控作业在此声明期望值，配对对账逐项核对，缺文件或不一致即 fail */
+	proxy?: { source_sha256?: string; dist_sha256?: string };
+	/** 调度方探测的声明：状态码按模式精确核对，不符即 fail；
+	 *  upstream_key_file 指向鉴权凭据文件，代理转发上游拒绝探测时补上该头，值不落盘 */
+	probes?: {
+		expect_status?: { upstream_reject?: number; upstream_unreachable?: number };
+		upstream_key_file?: string;
+		upstream_key_header?: string;
+	};
 	params?: Record<string, unknown>;
 	aggregate: { stat: "mean"; over: string; metric: string; tolerance?: number };
 }
@@ -1730,7 +1740,9 @@ export class LabRegistry {
 		}
 		let fingerprint: string;
 		if (input.kind === "instrument") {
-			fingerprint = shortHash(stableStringify({ ref: input.ref, model: input.model ?? null }));
+			// 指纹锚定 {ref, model, meta}：端点与模型相同而 meta 不同的条目（例如代理源码哈希
+			// 不同的版本）可区分，目录里不再出现同指纹的多条仪器
+			fingerprint = shortHash(stableStringify({ ref: input.ref, model: input.model ?? null, meta: input.meta ?? null }));
 		} else {
 			const abs = join(this.projectRoot(), input.ref);
 			if (!existsSync(abs)) {

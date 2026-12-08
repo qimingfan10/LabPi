@@ -1,8 +1,9 @@
 import { createHash, randomBytes } from "node:crypto";
-import { appendFileSync, mkdirSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { createServer as createNetServer } from "node:net";
 import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { nowIso } from "./fingerprint.ts";
 import type { JobSpecInput, LabRegistry } from "./store.ts";
 
@@ -64,6 +65,8 @@ export interface ProxyHandle {
 	token: string;
 	/** 仪器调用审计 JSONL 路径：<runsRoot>/<runKey>/audit/instrument_calls.jsonl */
 	logPath: string;
+	/** 代理身份文件路径：<runsRoot>/<runKey>/audit/proxy_identity.json */
+	identityPath: string;
 	stop(): void;
 }
 
@@ -130,6 +133,8 @@ interface CallContext {
 	runKey: string;
 	allowed: AllowedInstrument[];
 	token: string;
+	/** 探测转发所需的鉴权头：仅对带探测标记的请求补上，值不写入任何文件或审计行 */
+	probeAuth: { header: string; value: string } | null;
 	writeLine(line: InstrumentCallLine): void;
 	t0: number;
 	requestId: string;
@@ -352,6 +357,11 @@ async function handleCall(req: IncomingMessage, res: ServerResponse, ctx: CallCo
 		if (value === undefined || HOP_BY_HOP.has(name) || name === "host" || name === "content-length") continue;
 		forwardHeaders[name] = Array.isArray(value) ? value.join(", ") : value;
 	}
+	// 探测请求由调度方发出，不带被测方的上游密钥；作业声明了凭据文件时在此补上，
+	// 使 upstream-reject 探测真正走到上游的请求体校验，而不是停在鉴权层。
+	if (probeMode && ctx.probeAuth && forwardHeaders[ctx.probeAuth.header] === undefined) {
+		forwardHeaders[ctx.probeAuth.header] = ctx.probeAuth.value;
+	}
 	const fetchStart = Date.now();
 	let upstream: Response;
 	try {
@@ -394,15 +404,65 @@ async function handleCall(req: IncomingMessage, res: ServerResponse, ctx: CallCo
  * fail-closed——token 不符 401、路径未知 404、模型未声明 403、上游不可达 502，
  * 与成功调用一起逐行落 JSONL 审计。每个请求带代理生成的 request_id，经响应头回给调用方。
  */
+/** 代理身份：把产生本 run 审计的实现自身的哈希写入 run 工件，信任锚随 run 固定，
+ *  不再依赖目录条目是否被同步更新。源文件由 dist 位置反推，dist 缺失或不可读时记 null。 */
+export interface ProxyIdentity {
+	run_key: string;
+	started_at: string;
+	dist_path: string | null;
+	dist_sha256: string | null;
+	source_path: string | null;
+	source_sha256: string | null;
+}
+
+export function computeProxyIdentity(runKey: string): ProxyIdentity {
+	let distPath: string | null = null;
+	try {
+		distPath = fileURLToPath(import.meta.url);
+	} catch {
+		distPath = null;
+	}
+	let sourcePath: string | null = null;
+	if (distPath) {
+		sourcePath = join(dirname(distPath), "..", "src", "instrument-proxy.ts");
+		if (!existsSync(sourcePath)) sourcePath = null;
+	}
+	const hashOf = (path: string | null): string | null => {
+		if (!path) return null;
+		try {
+			return sha256Hex(readFileSync(path));
+		} catch {
+			return null;
+		}
+	};
+	return {
+		run_key: runKey,
+		started_at: nowIso(),
+		dist_path: distPath,
+		dist_sha256: hashOf(distPath),
+		source_path: sourcePath,
+		source_sha256: hashOf(sourcePath),
+	};
+}
+
 export async function startInstrumentProxy(opts: {
 	runKey: string;
 	/** <project>/runs */
 	runsRoot: string;
 	allowed: AllowedInstrument[];
+	/** 探测转发时补上的鉴权头；值来自作业声明的凭据文件，不落盘 */
+	probeAuth?: { header: string; value: string } | null;
 }): Promise<ProxyHandle> {
 	const { runKey, runsRoot, allowed } = opts;
 	const token = randomBytes(16).toString("hex");
 	const logPath = join(runsRoot, runKey, "audit", "instrument_calls.jsonl");
+	const identityPath = join(runsRoot, runKey, "audit", "proxy_identity.json");
+	const probeAuth = opts.probeAuth ?? null;
+	mkdirSync(dirname(identityPath), { recursive: true });
+	// 只写一次：复核阶段会再次启动代理，重写身份文件会改动已被快照锚定的工件
+	if (!existsSync(identityPath)) {
+		writeFileSync(identityPath, `${JSON.stringify(computeProxyIdentity(runKey), null, 2)}\n`, "utf-8");
+	}
 
 	// 每次仪器调用（无论成败）追加一行 JSONL；目录缺则递归创建
 	const writeLine = (line: InstrumentCallLine): void => {
@@ -414,7 +474,7 @@ export async function startInstrumentProxy(opts: {
 	const server: Server = createServer((req, res) => {
 		const t0 = Date.now();
 		seq += 1;
-		const ctx: CallContext = { runKey, allowed, token, writeLine, t0, requestId: newRequestId(), seq, recorded: false };
+		const ctx: CallContext = { runKey, allowed, token, probeAuth, writeLine, t0, requestId: newRequestId(), seq, recorded: false };
 		res.setHeader(REQUEST_ID_HEADER, ctx.requestId);
 		handleCall(req, res, ctx).catch((err: unknown) => {
 			// 兜底：处理函数自身异常也必须显式回复，绝不悬挂调用方
@@ -448,6 +508,7 @@ export async function startInstrumentProxy(opts: {
 		port: address.port,
 		token,
 		logPath,
+		identityPath,
 		stop(): void {
 			// 关闭监听并强制断开遗留连接，保证测试与进程可立即退出
 			server.close();
@@ -488,7 +549,19 @@ export async function withInstrumentProxy<T>(
 			allowed.push({ model: entry.model, catalogId: entry.id, targetBaseUrl: entry.ref, role: inst.role });
 		}
 	}
-	const handle = await startInstrumentProxy({ runKey, runsRoot: reg.runsRoot, allowed });
+	// 作业声明了探测凭据文件时，代理在转发上游拒绝探测时补上鉴权头；
+	// 只读取值，不写日志、不写审计、不写工件。读不到时保持 null，探测停在鉴权层并由对账判 fail。
+	let probeAuth: { header: string; value: string } | null = null;
+	const keyFile = spec.probes?.upstream_key_file;
+	if (keyFile) {
+		try {
+			const value = readFileSync(keyFile, "utf-8").trim();
+			if (value) probeAuth = { header: spec.probes?.upstream_key_header ?? "x-api-key", value };
+		} catch {
+			probeAuth = null;
+		}
+	}
+	const handle = await startInstrumentProxy({ runKey, runsRoot: reg.runsRoot, allowed, probeAuth });
 	// 探测由调度方发出，独立于被测脚本：一次上游拒绝，一次上游不可达（502 分支）。
 	// 复核重跑是零调用阶段，不重复发探测，否则会改动已被快照锚定的代理审计。
 	if (opts.probes !== false && allowed.length > 0) {

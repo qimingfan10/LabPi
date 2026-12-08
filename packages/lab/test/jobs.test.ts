@@ -47,14 +47,28 @@ function registerControlledRun(reg: LabRegistry, lineId: string): { run_key: str
 	return run;
 }
 
+const ID_SRC = "1".repeat(64);
+const ID_DIST = "2".repeat(64);
+
 function baseSpec(): JobSpecInput {
 	return {
 		populations: [{ id: "pop-main", kind: "held_out", members: ["sc-001", "sc-002", "sc-003"] }],
 		instruments: [{ role: "judge", catalog_id: "inst-judge", min_calls: 2 }],
 		data: [{ catalog_id: "data-split", path: "data/scenarios.jsonl" }],
+		proxy: { source_sha256: ID_SRC, dist_sha256: ID_DIST },
 		params: { temperature: 0.2 },
 		aggregate: { stat: "mean", over: "score", metric: "weakness_total", tolerance: 1e-6 },
 	};
+}
+
+/** 代理启动时写下的身份文件：配对对账据它与作业声明逐项核对 */
+function writeIdentity(reg: LabRegistry, runKey: string, src = ID_SRC, dist = ID_DIST): void {
+	mkdirSync(join(reg.runDir(runKey), "audit"), { recursive: true });
+	writeFileSync(
+		join(reg.runDir(runKey), "audit", "proxy_identity.json"),
+		JSON.stringify({ run_key: runKey, started_at: "t", dist_path: "/d/instrument-proxy.js", dist_sha256: dist, source_path: "/s/instrument-proxy.ts", source_sha256: src }),
+		"utf-8",
+	);
 }
 
 function attachPerScenario(reg: LabRegistry, runKey: string, rows: { scenario_id: string; score?: number }[]): void {
@@ -75,7 +89,7 @@ function writeClientAuditFile(reg: LabRegistry, runKey: string, lines: unknown[]
 }
 
 describe("jobs ledger", () => {
-	test("addCatalogEntry: instrument fingerprint keyed on {ref, model}; dataset fingerprint is file sha256; idempotent on same fingerprint, immutable on drift", () => {
+	test("addCatalogEntry: instrument fingerprint keyed on {ref, model, meta}; dataset fingerprint is file sha256; idempotent on same fingerprint, immutable on drift", () => {
 		const { reg, dir } = freshRegistry();
 		writeDatasetFile(dir, "sc-001\n");
 
@@ -99,6 +113,14 @@ describe("jobs ledger", () => {
 			model: "glm-5",
 		});
 		expect(instOtherModel.fingerprint).not.toBe(inst.fingerprint);
+		const instOtherMeta = reg.addCatalogEntry({
+			id: "inst-judge-d",
+			kind: "instrument",
+			ref: "https://api.example.com/v1",
+			model: "glm-4.7",
+			meta: { proxy_source_sha256: "abc" },
+		});
+		expect(instOtherMeta.fingerprint).not.toBe(inst.fingerprint);
 
 		const ds = reg.addCatalogEntry({ id: "data-split", kind: "dataset", ref: "data/scenarios.jsonl" });
 		expect(ds.fingerprint).toBe(sha256File(join(dir, "data", "scenarios.jsonl")));
@@ -201,6 +223,7 @@ describe("jobs ledger", () => {
 			data: spec.data,
 			instruments: spec.instruments,
 			populations: spec.populations,
+			proxy: spec.proxy,
 		};
 		expect(reg.declareJob(run2.run_key, shuffled).spec_hash).toBe(job.spec_hash);
 
@@ -412,6 +435,7 @@ describe("jobs ledger", () => {
 			{ role: "judge", ok: true, receipt: { request_id: "r2", http_status: 200, upstream_id: "u2", response_sha256: "s2", upstream_header_names_sha256: fp } },
 		]);
 
+		writeIdentity(reg, run.run_key);
 		const summary = runReconciliations(reg, reg.getJob(job.id)!);
 		expect(summary.pass).toBe(false);
 		expect(summary.failed).toEqual(["aggregation"]);
@@ -464,6 +488,7 @@ describe("jobs ledger", () => {
 			{ role: "judge", ok: true, receipt: { request_id: "r1", http_status: 200, upstream_id: "u1", response_sha256: "s1", upstream_header_names_sha256: fp, ...receipt } },
 		];
 
+		writeIdentity(reg, run.run_key);
 		writeAuditFile(reg, run.run_key, proxyRows());
 		writeClientAuditFile(reg, run.run_key, clientRows({}));
 		expect(pairingReconcile(reg, job).status).toBe("pass");
@@ -509,6 +534,62 @@ describe("jobs ledger", () => {
 		const no502 = pairingReconcile(reg, job);
 		expect(no502.status).toBe("fail");
 		expect(no502.note).toContain("502");
+	});
+
+	test("pairingReconcile: proxy identity and probe status are checked against the declared spec", () => {
+		const { reg, dir } = freshRegistry();
+		setupCatalog(reg, dir);
+		const run = registerControlledRun(reg, "pair2");
+		const fp = "c".repeat(64);
+		const proxy = (rejectStatus: number) => [
+			{ request_id: "r1", role: "judge", ok: true, status: 200, upstream_status: 200, upstream_id: "u1", response_sha256: "s1", upstream_header_names_sha256: fp },
+			{ role: "probe", probe: "upstream-reject", ok: false, status: rejectStatus, upstream_status: rejectStatus },
+			{ role: "probe", probe: "upstream-unreachable", ok: false, status: 502 },
+		];
+		const client = [
+			{ role: "judge", ok: true, request_id: "r1", status: 200, upstream_id: "u1", response_sha256: "s1", upstream_header_names_sha256: fp },
+		];
+		writeAuditFile(reg, run.run_key, proxy(400));
+		writeClientAuditFile(reg, run.run_key, client);
+
+		// 作业未声明 proxy 指纹：fail-closed，提示补声明
+		const noDecl = reg.declareJob(run.run_key, { ...baseSpec(), proxy: undefined });
+		const missingDecl = pairingReconcile(reg, noDecl);
+		expect(missingDecl.status).toBe("fail");
+		expect(missingDecl.note).toContain("proxy");
+		reg.closeJob(noDecl.id);
+
+		// 声明了但身份文件缺失：fail
+		const job = reg.declareJob(run.run_key, baseSpec());
+		const noIdentity = pairingReconcile(reg, job);
+		expect(noIdentity.status).toBe("fail");
+		expect(noIdentity.note).toContain("identity");
+
+		// 身份哈希与声明不符：fail
+		writeIdentity(reg, run.run_key, "9".repeat(64));
+		const drifted = pairingReconcile(reg, job);
+		expect(drifted.status).toBe("fail");
+		expect(drifted.note).toContain("源码哈希");
+
+		// 声明与实测一致、探测状态符合声明：pass
+		writeIdentity(reg, run.run_key);
+		expect(pairingReconcile(reg, job).status).toBe("pass");
+
+		// 探测状态与声明不符：常量判据不再放行 401
+		writeAuditFile(reg, run.run_key, proxy(401));
+		const authReject = pairingReconcile(reg, job);
+		expect(authReject.status).toBe("fail");
+		expect(authReject.note).toContain("401");
+
+		// 任务书把预期改为 401 后，同一份工件按声明核对通过
+		reg.closeJob(job.id);
+		const declared401 = reg.declareJob(run.run_key, {
+			...baseSpec(),
+			probes: { expect_status: { upstream_reject: 401, upstream_unreachable: 502 } },
+		});
+		expect(pairingReconcile(reg, declared401).status).toBe("pass");
+		reg.close();
+		rmSync(dir, { recursive: true, force: true });
 	});
 
 	test("tier: LAB_TIER=controlled registers a controlled run; unset defaults to exploratory; explicit input wins over env", () => {
