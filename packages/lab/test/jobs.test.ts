@@ -48,25 +48,25 @@ function registerControlledRun(reg: LabRegistry, lineId: string): { run_key: str
 }
 
 const ID_SRC = "1".repeat(64);
-const ID_DIST = "2".repeat(64);
+const ID_MODULE = "2".repeat(64);
 
 function baseSpec(): JobSpecInput {
 	return {
 		populations: [{ id: "pop-main", kind: "held_out", members: ["sc-001", "sc-002", "sc-003"] }],
 		instruments: [{ role: "judge", catalog_id: "inst-judge", min_calls: 2 }],
 		data: [{ catalog_id: "data-split", path: "data/scenarios.jsonl" }],
-		proxy: { source_sha256: ID_SRC, dist_sha256: ID_DIST },
+		proxy: { source_sha256: ID_SRC, module_sha256: ID_MODULE },
 		params: { temperature: 0.2 },
 		aggregate: { stat: "mean", over: "score", metric: "weakness_total", tolerance: 1e-6 },
 	};
 }
 
 /** 代理启动时写下的身份文件：配对对账据它与作业声明逐项核对 */
-function writeIdentity(reg: LabRegistry, runKey: string, src = ID_SRC, dist = ID_DIST): void {
+function writeIdentity(reg: LabRegistry, runKey: string, src = ID_SRC, moduleHash = ID_MODULE): void {
 	mkdirSync(join(reg.runDir(runKey), "audit"), { recursive: true });
 	writeFileSync(
 		join(reg.runDir(runKey), "audit", "proxy_identity.json"),
-		JSON.stringify({ run_key: runKey, started_at: "t", dist_path: "/d/instrument-proxy.js", dist_sha256: dist, source_path: "/s/instrument-proxy.ts", source_sha256: src }),
+		JSON.stringify({ run_key: runKey, started_at: "t", module_path: "/d/chunk.js", module_sha256: moduleHash, source_sha256: src, source_origin: "build-embedded" }),
 		"utf-8",
 	);
 }
@@ -588,6 +588,15 @@ describe("jobs ledger", () => {
 			probes: { expect_status: { upstream_reject: 401, upstream_unreachable: 502 } },
 		});
 		expect(pairingReconcile(reg, declared401).status).toBe("pass");
+		reg.closeJob(declared401.id);
+
+		// 模块哈希声明了才核对：声明与实测不符时 fail
+		writeIdentity(reg, run.run_key, ID_SRC, "8".repeat(64));
+		const moduleDrift = reg.declareJob(run.run_key, { ...baseSpec(), proxy: { source_sha256: ID_SRC, module_sha256: ID_MODULE } });
+		const moduleCheck = pairingReconcile(reg, moduleDrift);
+		expect(moduleCheck.status).toBe("fail");
+		expect(moduleCheck.note).toContain("模块哈希");
+		reg.closeJob(moduleDrift.id);
 		reg.close();
 		rmSync(dir, { recursive: true, force: true });
 	});

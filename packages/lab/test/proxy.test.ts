@@ -532,11 +532,12 @@ describe("instrument proxy", () => {
 			// 身份文件：dist 与源码哈希在代理启动时写入，供对账与事后核验
 			const identity = JSON.parse(readFileSync(handle.identityPath, "utf-8")) as Record<string, unknown>;
 			expect(identity.run_key).toBe("r-id");
-			expect(identity.dist_sha256).toMatch(/^[0-9a-f]{64}$/);
+			expect(identity.module_sha256).toMatch(/^[0-9a-f]{64}$/);
 			expect(identity.source_sha256).toMatch(/^[0-9a-f]{64}$/);
 			const expectedIdentity = computeProxyIdentity("r-id");
-			expect(identity.dist_sha256).toBe(expectedIdentity.dist_sha256);
+			expect(identity.module_sha256).toBe(expectedIdentity.module_sha256);
 			expect(identity.source_sha256).toBe(expectedIdentity.source_sha256);
+			expect(identity.source_origin).toBe("build-embedded");
 
 			// 探测请求由调度方发出，不带被测方的密钥；代理按作业声明补上
 			const probe = await fetch(`http://127.0.0.1:${handle.port}/v1/chat/completions`, {

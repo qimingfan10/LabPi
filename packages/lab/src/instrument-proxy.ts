@@ -5,6 +5,7 @@ import { createServer as createNetServer } from "node:net";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { nowIso } from "./fingerprint.ts";
+import { PROXY_SOURCE_SHA256 } from "./proxy-build-info.ts";
 import type { JobSpecInput, LabRegistry } from "./store.ts";
 
 /**
@@ -405,27 +406,26 @@ async function handleCall(req: IncomingMessage, res: ServerResponse, ctx: CallCo
  * 与成功调用一起逐行落 JSONL 审计。每个请求带代理生成的 request_id，经响应头回给调用方。
  */
 /** 代理身份：把产生本 run 审计的实现自身的哈希写入 run 工件，信任锚随 run 固定，
- *  不再依赖目录条目是否被同步更新。源文件由 dist 位置反推，dist 缺失或不可读时记 null。 */
+ *  不再依赖目录条目是否被同步更新。源码哈希来自构建期嵌入的常量（部署形态是打包
+ *  chunk，运行时读不到源码文件）；模块文件哈希按运行时自算，两者一起落身份文件。 */
 export interface ProxyIdentity {
 	run_key: string;
 	started_at: string;
-	dist_path: string | null;
-	dist_sha256: string | null;
-	source_path: string | null;
+	/** 装载本实现的模块文件（dist 单文件或打包 chunk）路径与运行时哈希 */
+	module_path: string | null;
+	module_sha256: string | null;
+	/** 实现源码的 sha256：构建期嵌入；常量为空时回退到模块旁的源码文件 */
 	source_sha256: string | null;
+	/** source_sha256 的来源：build-embedded 或 fs */
+	source_origin: string;
 }
 
 export function computeProxyIdentity(runKey: string): ProxyIdentity {
-	let distPath: string | null = null;
+	let modulePath: string | null = null;
 	try {
-		distPath = fileURLToPath(import.meta.url);
+		modulePath = fileURLToPath(import.meta.url);
 	} catch {
-		distPath = null;
-	}
-	let sourcePath: string | null = null;
-	if (distPath) {
-		sourcePath = join(dirname(distPath), "..", "src", "instrument-proxy.ts");
-		if (!existsSync(sourcePath)) sourcePath = null;
+		modulePath = null;
 	}
 	const hashOf = (path: string | null): string | null => {
 		if (!path) return null;
@@ -435,13 +435,23 @@ export function computeProxyIdentity(runKey: string): ProxyIdentity {
 			return null;
 		}
 	};
+	let sourceSha = PROXY_SOURCE_SHA256 || null;
+	let sourceOrigin = "build-embedded";
+	if (!sourceSha) {
+		const fallback = modulePath ? join(dirname(modulePath), "..", "src", "instrument-proxy.ts") : null;
+		const fsHash = hashOf(existsSync(fallback ?? "") ? fallback : null);
+		if (fsHash) {
+			sourceSha = fsHash;
+			sourceOrigin = "fs";
+		}
+	}
 	return {
 		run_key: runKey,
 		started_at: nowIso(),
-		dist_path: distPath,
-		dist_sha256: hashOf(distPath),
-		source_path: sourcePath,
-		source_sha256: hashOf(sourcePath),
+		module_path: modulePath,
+		module_sha256: hashOf(modulePath),
+		source_sha256: sourceSha,
+		source_origin: sourceOrigin,
 	};
 }
 

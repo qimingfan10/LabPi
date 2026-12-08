@@ -353,22 +353,20 @@ export function pairingReconcile(reg: LabRegistry, job: JobRow): ReconResult {
 		identity = null;
 	}
 	if (!spec.proxy) {
-		identityProblems.push(`作业未声明 proxy 指纹：请在 spec.proxy 写明 source_sha256 与 dist_sha256，代理启动时会写入 ${identityRel}`);
-	} else if (!spec.proxy.source_sha256) {
-		identityProblems.push("作业声明的 proxy 缺少 source_sha256：无法核对代理身份");
+		identityProblems.push(`作业未声明 proxy 指纹：请在 spec.proxy 写明 source_sha256（代理启动时会写入 ${identityRel}）`);
 	} else if (!identity) {
 		identityProblems.push(`代理身份文件缺失或不可解析：${identityRel}`);
+	} else if (!spec.proxy.source_sha256) {
+		identityProblems.push("作业声明的 proxy 缺少 source_sha256：无法核对代理身份");
 	} else {
-		if (spec.proxy.source_sha256 && identity.source_sha256 !== spec.proxy.source_sha256) {
+		if (identity.source_sha256 !== spec.proxy.source_sha256) {
 			identityProblems.push(
 				`代理源码哈希与作业声明不符：声明 ${String(spec.proxy.source_sha256).slice(0, 12)}…，实测 ${String(identity.source_sha256).slice(0, 12)}…`,
 			);
 		}
-		if (!spec.proxy.dist_sha256) {
-			identityProblems.push("作业声明的 proxy 缺少 dist_sha256：无法核对代理身份");
-		} else if (identity.dist_sha256 !== spec.proxy.dist_sha256) {
+		if (spec.proxy.module_sha256 && identity.module_sha256 !== spec.proxy.module_sha256) {
 			identityProblems.push(
-				`代理 dist 哈希与作业声明不符：声明 ${String(spec.proxy.dist_sha256).slice(0, 12)}…，实测 ${String(identity.dist_sha256).slice(0, 12)}…`,
+				`代理模块哈希与作业声明不符：声明 ${String(spec.proxy.module_sha256).slice(0, 12)}…，实测 ${String(identity.module_sha256).slice(0, 12)}…`,
 			);
 		}
 	}
@@ -500,6 +498,6 @@ export function pairingReconcile(reg: LabRegistry, job: JobRow): ReconResult {
 		status: "pass",
 		expected,
 		actual,
-		note: `两侧审计按请求标识配对 ${matched} 条，回执与上游响应头指纹逐条一致；探测状态码与声明一致（${expectStatus.upstream_reject} 与 ${expectStatus.upstream_unreachable}）；代理身份哈希与作业声明一致（source ${String(identity?.source_sha256).slice(0, 12)}…，dist ${String(identity?.dist_sha256).slice(0, 12)}…）`,
+		note: `两侧审计按请求标识配对 ${matched} 条，回执与上游响应头指纹逐条一致；探测状态码与声明一致（${expectStatus.upstream_reject} 与 ${expectStatus.upstream_unreachable}）；代理身份与作业声明一致（source ${String(identity?.source_sha256).slice(0, 12)}…，module ${String(identity?.module_sha256).slice(0, 12)}…，来源 ${String(identity?.source_origin)}）`,
 	};
 }
