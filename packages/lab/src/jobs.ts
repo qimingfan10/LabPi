@@ -31,6 +31,7 @@ interface PerScenarioRow {
 }
 
 interface InstrumentCallLine {
+	request_id?: string;
 	role?: string;
 	ok?: boolean;
 	response_model?: string;
@@ -186,6 +187,11 @@ export function provenanceReconcile(reg: LabRegistry, job: JobRow): ReconResult 
 	const violations: { line: number; model: string; reason: string }[] = [];
 	const observedModels = new Set<string>();
 	const okCounts = new Map<string, number>();
+	// 逐 id 重算：每条 ok 调用必须有请求标识且全局唯一，计数按 id 集合得出而不是按行数
+	const seenIds = new Set<string>();
+	const missingIds: number[] = [];
+	const duplicateIds: string[] = [];
+	const idsByRole = new Map<string, Set<string>>();
 	for (let i = 0; i < lines.length; i++) {
 		const lineNo = i + 1;
 		let row: InstrumentCallLine;
@@ -212,9 +218,26 @@ export function provenanceReconcile(reg: LabRegistry, job: JobRow): ReconResult 
 			}
 			const role = row.role ?? "-";
 			okCounts.set(role, (okCounts.get(role) ?? 0) + 1);
+			const rid = typeof row.request_id === "string" && row.request_id.length > 0 ? row.request_id : null;
+			if (!rid) {
+				missingIds.push(lineNo);
+			} else if (seenIds.has(rid)) {
+				duplicateIds.push(rid);
+			} else {
+				seenIds.add(rid);
+				if (!idsByRole.has(role)) idsByRole.set(role, new Set());
+				idsByRole.get(role)!.add(rid);
+			}
 		}
 	}
-	const actual = { models: [...observedModels].sort(), ok_calls: Object.fromEntries(okCounts), violations };
+	const actual = {
+		models: [...observedModels].sort(),
+		ok_calls: Object.fromEntries(okCounts),
+		ok_request_ids: Object.fromEntries([...idsByRole.entries()].map(([role, ids]) => [role, ids.size])),
+		missing_request_ids: missingIds.length,
+		duplicate_request_ids: duplicateIds.length,
+		violations,
+	};
 	if (violations.length > 0) {
 		return {
 			kind: "provenance",
@@ -226,7 +249,28 @@ export function provenanceReconcile(reg: LabRegistry, job: JobRow): ReconResult 
 				.join("；")}`,
 		};
 	}
-	const under = [...minCalls.entries()].filter(([role, min]) => (okCounts.get(role) ?? 0) < min);
+	if (missingIds.length > 0) {
+		return {
+			kind: "provenance",
+			status: "fail",
+			expected,
+			actual,
+			note: `ok 调用缺少请求标识 ${missingIds.length} 行（行 ${missingIds.slice(0, 5).join(",")}）：计数无法按 id 复算`,
+		};
+	}
+	if (duplicateIds.length > 0) {
+		return {
+			kind: "provenance",
+			status: "fail",
+			expected,
+			actual,
+			note: `请求标识重复 ${duplicateIds.length} 个：${duplicateIds.slice(0, 3).join("，")}`,
+		};
+	}
+	// 计数与 id 集合必须一致，二者任一不足都判 fail
+	const under = [...minCalls.entries()].filter(
+		([role, min]) => (okCounts.get(role) ?? 0) < min || (idsByRole.get(role)?.size ?? 0) < min,
+	);
 	if (under.length > 0) {
 		return {
 			kind: "provenance",
@@ -244,7 +288,7 @@ export function provenanceReconcile(reg: LabRegistry, job: JobRow): ReconResult 
 		status: "pass",
 		expected,
 		actual,
-		note: `仪器调用全部合规（ok ${totalOk} 次，model 集合 ${[...observedModels].sort().join("/") || "空"}）`,
+		note: `仪器调用全部合规（ok ${totalOk} 次，逐 id 去重 ${seenIds.size} 个，model 集合 ${[...observedModels].sort().join("/") || "空"}）`,
 	};
 }
 

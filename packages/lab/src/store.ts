@@ -275,7 +275,7 @@ export interface CatalogEntryRow {
 	kind: string;
 	/** instrument: 端点 baseUrl；dataset/eval: 项目相对位置 */
 	ref: string;
-	/** instrument: shortHash({ref, model})；dataset/eval: 文件内容 sha256 */
+	/** instrument: shortHash({ref, model, meta})；dataset/eval: 文件内容 sha256 */
 	fingerprint: string;
 	/** instrument: 期望的响应 model 字段，provenance 对账据此判定越界 */
 	model?: string;
@@ -1015,7 +1015,8 @@ export class LabRegistry {
 		const run = this.getRun(runKey);
 		if (!run) throw new Error(`run 不存在: ${runKey}`);
 		const abs = join(this.runDir(runKey), relPath);
-		const checksum = shortHash(readFileSync(abs).toString("base64"));
+		// 内容码统一为原始 sha256 全位十六进制；12 位短码只用于目录指纹这类标识，不再承担内容核验
+		const checksum = sha256File(abs);
 		this.db
 			.prepare(`INSERT INTO artifacts (run_key, rel_path, kind, checksum, recorded_at) VALUES (?, ?, ?, ?, ?)`)
 			.run(runKey, relPath, kind, checksum, nowIso());

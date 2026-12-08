@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { runPythonScript } from "./eval.ts";
 import { withInstrumentProxy } from "./instrument-proxy.ts";
@@ -126,6 +127,19 @@ export async function verifyRun(
 		if (!ok)
 			notes.push(`${m.name}: 账本 ${m.value} vs 重跑 ${value}（差 ${diff.toFixed(6)}，超出容差 ${tolerance}）`);
 	}
+	// 复核三件套登记入账本：工件名与原始 sha256 全位码制，事后可用账本核对复核产物
+	for (const rel of [
+		"results/verify/result.json",
+		"results/verify/closure_check.json",
+		"audit/instrument_calls.verify.jsonl",
+	]) {
+		try {
+			if (existsSync(join(registry.runsRoot, runKey, rel))) registry.attachArtifact(runKey, rel, "verify");
+		} catch {
+			// 附加失败不改变复核结论；账本会缺这一行，由 collect 的 attention 提示
+		}
+	}
+
 	const unrecorded = Object.keys(rerunMetrics).filter(
 		(k) =>
 			typeof rerunMetrics[k] === "number" && !ledgerMetrics.some((m) => m.name === k || m.name.split("@")[0] === k),

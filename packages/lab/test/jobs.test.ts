@@ -351,17 +351,43 @@ describe("jobs ledger", () => {
 
 		// ok 行 model 在允许集合内、计数达标 → pass
 		writeAuditFile(reg, run.run_key, [
-			{ ts: "t1", role: "judge", ok: true, response_model: "glm-4.7" },
-			{ ts: "t2", role: "judge", ok: true, response_model: "glm-4.7" },
+			{ ts: "t1", request_id: "r1", role: "judge", ok: true, response_model: "glm-4.7" },
+			{ ts: "t2", request_id: "r2", role: "judge", ok: true, response_model: "glm-4.7" },
 		]);
 		r = provenanceReconcile(reg, job);
 		expect(r.status).toBe("pass");
-		expect(r.actual).toEqual({ models: ["glm-4.7"], ok_calls: { judge: 2 }, violations: [] });
+		expect(r.actual).toEqual({
+			models: ["glm-4.7"],
+			ok_calls: { judge: 2 },
+			ok_request_ids: { judge: 2 },
+			missing_request_ids: 0,
+			duplicate_request_ids: 0,
+			violations: [],
+		});
+
+		// 缺请求标识 → fail，计数无法按 id 复算
+		writeAuditFile(reg, run.run_key, [
+			{ ts: "t1", request_id: "r1", role: "judge", ok: true, response_model: "glm-4.7" },
+			{ ts: "t2", role: "judge", ok: true, response_model: "glm-4.7" },
+		]);
+		r = provenanceReconcile(reg, job);
+		expect(r.status).toBe("fail");
+		expect(r.note).toContain("缺少请求标识");
+		expect(r.note).toContain("行 2");
+
+		// 请求标识重复 → fail
+		writeAuditFile(reg, run.run_key, [
+			{ ts: "t1", request_id: "r1", role: "judge", ok: true, response_model: "glm-4.7" },
+			{ ts: "t2", request_id: "r1", role: "judge", ok: true, response_model: "glm-4.7" },
+		]);
+		r = provenanceReconcile(reg, job);
+		expect(r.status).toBe("fail");
+		expect(r.note).toContain("请求标识重复");
 
 		// response_model 越界 → fail，note 列出违规行号与模型
 		writeAuditFile(reg, run.run_key, [
-			{ ts: "t1", role: "judge", ok: true, response_model: "glm-4.7" },
-			{ ts: "t2", role: "judge", ok: true, response_model: "shadow-model" },
+			{ ts: "t1", request_id: "r1", role: "judge", ok: true, response_model: "glm-4.7" },
+			{ ts: "t2", request_id: "r2", role: "judge", ok: true, response_model: "shadow-model" },
 		]);
 		r = provenanceReconcile(reg, job);
 		expect(r.status).toBe("fail");
@@ -370,9 +396,9 @@ describe("jobs ledger", () => {
 
 		// violation:true 行 → fail
 		writeAuditFile(reg, run.run_key, [
-			{ ts: "t1", role: "judge", ok: true, response_model: "glm-4.7" },
-			{ ts: "t2", role: "judge", ok: true, response_model: "glm-4.7" },
-			{ ts: "t3", role: "judge", ok: false, response_model: "glm-4.7", violation: true },
+			{ ts: "t1", request_id: "r1", role: "judge", ok: true, response_model: "glm-4.7" },
+			{ ts: "t2", request_id: "r2", role: "judge", ok: true, response_model: "glm-4.7" },
+			{ ts: "t3", request_id: "r3", role: "judge", ok: false, response_model: "glm-4.7", violation: true },
 		]);
 		r = provenanceReconcile(reg, job);
 		expect(r.status).toBe("fail");
@@ -380,7 +406,7 @@ describe("jobs ledger", () => {
 		expect(r.note).toContain("violation");
 
 		// 每 role 的 ok 调用数不足 min_calls → fail
-		writeAuditFile(reg, run.run_key, [{ ts: "t1", role: "judge", ok: true, response_model: "glm-4.7" }]);
+		writeAuditFile(reg, run.run_key, [{ ts: "t1", request_id: "r1", role: "judge", ok: true, response_model: "glm-4.7" }]);
 		r = provenanceReconcile(reg, job);
 		expect(r.status).toBe("fail");
 		expect(r.note).toContain("计数不足");
