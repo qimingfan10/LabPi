@@ -69,7 +69,7 @@ describe("lab pool", () => {
 	test("validate and difficulty band filter", () => {
 		const tmp = mkdtempSync(join(tmpdir(), "pi-lab-pool-"));
 		const path = join(tmp, "pool.jsonl");
-		const { writeFileSync } = require("node:fs") as typeof import("node:fs");
+		const { mkdirSync, writeFileSync } = require("node:fs") as typeof import("node:fs");
 		const rows = [
 			{ scenario_id: "s1", scenario: "a", p_hat: 0.25 },
 			{ scenario_id: "s2", scenario: "b", p_hat: 0.0 },
@@ -155,9 +155,25 @@ describe("lab governance", () => {
 		reg.createLine("verify-ok");
 		const okRun = reg.registerRun({ lineId: "verify-ok" });
 		reg.recordMetric(okRun.run_key, "mean_energy", 1.25);
+		const { mkdirSync: mkdirForVerify } = require("node:fs") as typeof import("node:fs");
+		const runDir = join(tmp, "runs", okRun.run_key);
+		mkdirForVerify(join(runDir, "results", "verify"), { recursive: true });
+		mkdirForVerify(join(runDir, "audit"), { recursive: true });
+		writeFileSync(join(runDir, "results", "verify", "result.json"), "{}", "utf-8");
+		writeFileSync(join(runDir, "results", "verify", "closure_check.json"), "{}", "utf-8");
+		writeFileSync(join(runDir, "audit", "instrument_calls.verify.jsonl"), "", "utf-8");
 		reg.setRunEvalSpec(okRun.run_key, { script, args: [], timeoutSec: 30 });
 		const ok = await verifyRun(reg, tmp, okRun.run_key);
 		expect(ok.status).toBe("verified");
+		expect(ok.note).toContain("复核工件入账 3 件");
+		// 复核三件套自动附加入账本：结果、闭包核对与 verify 审计，内容码为原始 sha256
+		const artifacts = reg.listArtifacts(okRun.run_key);
+		expect(artifacts.map((a) => a.rel_path)).toEqual([
+			"results/verify/result.json",
+			"results/verify/closure_check.json",
+			"audit/instrument_calls.verify.jsonl",
+		]);
+		expect(artifacts.every((a) => /^[0-9a-f]{64}$/.test(a.checksum))).toBe(true);
 
 		// 不一致：mismatch（账本里是执行者自己填的 9.99，重跑只有 1.25）
 		reg.createLine("verify-bad");

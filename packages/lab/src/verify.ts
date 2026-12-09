@@ -11,6 +11,26 @@ import type { LabRegistry } from "./store.ts";
  * 对不上就落 mismatch——「看起来对」不等于「真的对」。
  */
 
+/** 复核阶段产出的三个工件：结果、闭包核对与空的 verify 审计。
+ *  它们产生于快照之后，不参与 manifest 核对；复核结束时自动附加入账本，
+ *  引用复核结论时不依赖执行者手工转述哈希。 */
+export const VERIFY_ARTIFACTS = [
+	{ relPath: "results/verify/result.json", kind: "verify" },
+	{ relPath: "results/verify/closure_check.json", kind: "verify" },
+	{ relPath: "audit/instrument_calls.verify.jsonl", kind: "audit" },
+] as const;
+
+function attachVerifyArtifacts(registry: LabRegistry, runKey: string): string[] {
+	const attached: string[] = [];
+	const runDir = registry.runDir(runKey);
+	for (const item of VERIFY_ARTIFACTS) {
+		if (!existsSync(join(runDir, item.relPath))) continue;
+		const row = registry.attachArtifact(runKey, item.relPath, item.kind);
+		attached.push(`${item.relPath} ${row.checksum}`);
+	}
+	return attached;
+}
+
 export interface VerifyComparison {
 	metric: string;
 	ledger: number;
@@ -98,6 +118,7 @@ export async function verifyRun(
 	if (!rerun.ok) {
 		const note = `复核重跑失败（${rerun.reason}，exit=${rerun.exitCode}）：指标可信度存疑，需排查后重新验证。日志 ${rerun.logRelPath}`;
 		registry.setVerification(runKey, "mismatch", note);
+		attachVerifyArtifacts(registry, runKey);
 		return { status: "mismatch", comparisons: [], unrecorded: [], rerunLog: rerun.logRelPath, note };
 	}
 
@@ -107,6 +128,7 @@ export async function verifyRun(
 	} catch (err) {
 		const note = `复核失败：${(err as Error).message}`;
 		registry.setVerification(runKey, "mismatch", note);
+		attachVerifyArtifacts(registry, runKey);
 		return { status: "mismatch", comparisons: [], unrecorded: [], rerunLog: rerun.logRelPath, note };
 	}
 
@@ -127,19 +149,6 @@ export async function verifyRun(
 		if (!ok)
 			notes.push(`${m.name}: 账本 ${m.value} vs 重跑 ${value}（差 ${diff.toFixed(6)}，超出容差 ${tolerance}）`);
 	}
-	// 复核三件套登记入账本：工件名与原始 sha256 全位码制，事后可用账本核对复核产物
-	for (const rel of [
-		"results/verify/result.json",
-		"results/verify/closure_check.json",
-		"audit/instrument_calls.verify.jsonl",
-	]) {
-		try {
-			if (existsSync(join(registry.runsRoot, runKey, rel))) registry.attachArtifact(runKey, rel, "verify");
-		} catch {
-			// 附加失败不改变复核结论；账本会缺这一行，由 collect 的 attention 提示
-		}
-	}
-
 	const unrecorded = Object.keys(rerunMetrics).filter(
 		(k) =>
 			typeof rerunMetrics[k] === "number" && !ledgerMetrics.some((m) => m.name === k || m.name.split("@")[0] === k),
@@ -147,9 +156,11 @@ export async function verifyRun(
 
 	const ok = comparisons.length > 0 && comparisons.every((c) => c.ok);
 	const status: "verified" | "mismatch" = ok ? "verified" : "mismatch";
+	const attached = attachVerifyArtifacts(registry, runKey);
+	const attachedNote = attached.length ? `；复核工件入账 ${attached.length} 件` : "";
 	const note = ok
-		? `独立复核通过：重跑 ${comparisons.length} 项指标全部一致（容差 ${tolerance}）${unrecorded.length ? `；未入账 ${unrecorded.join(", ")}` : ""}`
-		: notes.join("；");
+		? `独立复核通过：重跑 ${comparisons.length} 项指标全部一致（容差 ${tolerance}）${unrecorded.length ? `；未入账 ${unrecorded.join(", ")}` : ""}${attachedNote}`
+		: `${notes.join("；")}${attachedNote}`;
 	registry.setVerification(runKey, status, note);
 	return { status, comparisons, unrecorded, rerunLog: rerun.logRelPath, note };
 }
