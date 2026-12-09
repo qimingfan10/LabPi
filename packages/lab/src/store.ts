@@ -4,6 +4,21 @@ import { DatabaseSync } from "node:sqlite";
 import { nowIso, shortHash, stableStringify } from "./fingerprint.ts";
 import { sha256File } from "./snapshot.ts";
 
+/** lab_register_run 的 config 常以 JSON 文本到达：写入文件前解码，避免字符串套 JSON。
+ *  解码失败时保留原文并包一层 raw_text，config.json 的顶层始终是一个对象。 */
+export function normalizeJsonData(data: unknown): unknown {
+	if (typeof data !== "string") return data;
+	const text = data.trim();
+	if (text.startsWith("{") || text.startsWith("[")) {
+		try {
+			return JSON.parse(text) as unknown;
+		} catch {
+			return { raw_text: data };
+		}
+	}
+	return { raw_text: data };
+}
+
 export interface LineRow {
 	id: string;
 	title?: string;
@@ -870,7 +885,12 @@ export class LabRegistry {
 		if (!run) throw new Error(`run 不存在: ${runKey}`);
 		this.db.prepare(`UPDATE runs SET eval_spec = ? WHERE run_key = ?`).run(JSON.stringify(spec), runKey);
 		this.act("run.eval_spec", { lineId: run.line_id, runKey }, spec.script);
-		return this.getRun(runKey)!;
+		const updated = this.getRun(runKey)!;
+		this.annotateConfigWithSnapshot(runKey, {
+			scriptHash: updated.script_hash ?? null,
+			snapshotAt: updated.snapshot_at ?? null,
+		});
+		return updated;
 	}
 
 	setSnapshotMeta(runKey: string, scriptHash: string, snapshotAt: string): RunRow {
@@ -880,6 +900,7 @@ export class LabRegistry {
 			.prepare(`UPDATE runs SET script_hash = ?, snapshot_at = ? WHERE run_key = ?`)
 			.run(scriptHash, snapshotAt, runKey);
 		this.act("run.snapshot", { lineId: run.line_id, runKey }, `script_hash=${scriptHash.slice(0, 12)}`);
+		this.annotateConfigWithSnapshot(runKey, { scriptHash, snapshotAt });
 		return this.getRun(runKey)!;
 	}
 
@@ -1007,8 +1028,38 @@ export class LabRegistry {
 	attachJsonArtifact(runKey: string, relPath: string, data: unknown, kind = "result"): ArtifactRow {
 		const abs = join(this.runDir(runKey), relPath);
 		mkdirSync(join(abs, ".."), { recursive: true });
-		writeFileSync(abs, stableStringify(data), "utf-8");
+		writeFileSync(abs, stableStringify(normalizeJsonData(data)), "utf-8");
 		return this.attachArtifact(runKey, relPath, kind);
+	}
+
+	/** 登记评测命令时把快照元数据写进 config.json：调用参数与它所属的那版脚本、
+	 *  快照时刻同处一个文件，核对时不必再跨表拼接。字符串形式的 config 先解码，
+	 *  避免把一段 JSON 文本再序列化一层。 */
+	annotateConfigWithSnapshot(
+		runKey: string,
+		meta: { scriptHash?: string | null; snapshotAt?: string | null },
+	): void {
+		const path = join(this.runDir(runKey), "config.json");
+		if (!existsSync(path)) return;
+		let current: unknown;
+		try {
+			current = normalizeJsonData(JSON.parse(readFileSync(path, "utf-8")));
+		} catch {
+			return;
+		}
+		const base = current && typeof current === "object" && !Array.isArray(current)
+			? (current as Record<string, unknown>)
+			: { config: current };
+		writeFileSync(
+			path,
+			stableStringify({
+				...base,
+				snapshot_at: meta.snapshotAt ?? null,
+				script_hash: meta.scriptHash ?? null,
+			}),
+			"utf-8",
+		);
+		this.attachArtifact(runKey, "config.json", "config");
 	}
 
 	attachArtifact(runKey: string, relPath: string, kind = "other"): ArtifactRow {

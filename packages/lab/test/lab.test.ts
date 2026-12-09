@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, test } from "vitest";
@@ -340,5 +340,36 @@ describe("stale lock takeover", () => {
 		expect(acts).toContain("lock.steal");
 		reg.close();
 		rmSync(tmp, { recursive: true, force: true });
+	});
+});
+
+describe("config artifact normalization", () => {
+	test("a JSON string config is decoded once and snapshot metadata is written beside the args", () => {
+		const tmp = mkdtempSync(join(tmpdir(), "pi-lab-cfg-"));
+		const reg = new LabRegistry({ dbPath: join(tmp, "lab.db"), runsRoot: join(tmp, "runs") });
+		reg.createLine("cfg-line", {});
+		const run = reg.registerRun({
+			lineId: "cfg-line",
+			stage: "eval",
+			config: JSON.stringify({ args: ["--pool", "briefs/env_pool.json"], workers: 10 }),
+		});
+		reg.setRunEvalSpec(run.run_key, { script: "scripts/eval.py", args: ["--x"] });
+		reg.setSnapshotMeta(run.run_key, "a".repeat(64), "2026-12-10T00:00:00.000Z");
+		const raw = JSON.parse(readFileSync(join(tmp, "runs", run.run_key, "config.json"), "utf-8"));
+		expect(raw.args).toEqual(["--pool", "briefs/env_pool.json"]);
+		expect(raw.workers).toBe(10);
+		expect(raw.script_hash).toBe("a".repeat(64));
+		expect(raw.snapshot_at).toBe("2026-12-10T00:00:00.000Z");
+		expect(typeof raw).toBe("object");
+		expect(raw.config).toBeUndefined();
+	});
+
+	test("a non-JSON config string is kept under raw_text instead of being double encoded", () => {
+		const tmp = mkdtempSync(join(tmpdir(), "pi-lab-cfg2-"));
+		const reg = new LabRegistry({ dbPath: join(tmp, "lab.db"), runsRoot: join(tmp, "runs") });
+		reg.createLine("cfg-line2", {});
+		const run = reg.registerRun({ lineId: "cfg-line2", config: "not json at all" });
+		const raw = JSON.parse(readFileSync(join(tmp, "runs", run.run_key, "config.json"), "utf-8"));
+		expect(raw.raw_text).toBe("not json at all");
 	});
 });
