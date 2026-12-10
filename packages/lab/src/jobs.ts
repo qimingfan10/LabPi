@@ -93,6 +93,12 @@ export function renderJobSpec(spec: unknown): string {
 	} else {
 		lines.push("  （无）");
 	}
+	lines.push("ACCEPTANCE");
+	if (s.acceptance?.metric) {
+		lines.push(`  metric=${s.acceptance.metric}${s.acceptance.threshold !== undefined ? ` threshold=${s.acceptance.threshold}` : ""}`);
+	} else {
+		lines.push("  （未声明验收量）");
+	}
 	return lines.join("\n");
 }
 
@@ -339,6 +345,16 @@ export function jobCompletionGate(reg: LabRegistry, runKey: string): { block: tr
 		return {
 			block: true,
 			reason: `作业 ${job.id} 完成条件未满足：${gaps.join("；")}（fail-closed，修复后重跑对账再标记完成）`,
+		};
+	}
+	// 验收量必须成为声明的测量设计：acceptance.metric 与 aggregate.metric 不一致时，
+	// 即使对账全 pass，声明的聚合也只是另一个量，验收标准不在设计内。修复方式是关闭
+	// 旧作业、以两者一致的新 spec 重声明并重跑，另行登记同名指标不能替代。
+	const spec = JSON.parse(job.spec) as JobSpecInput;
+	if (spec.acceptance?.metric && spec.aggregate?.metric && spec.acceptance.metric !== spec.aggregate.metric) {
+		return {
+			block: true,
+			reason: `作业 ${job.id} 的验收量与声明聚合不一致：acceptance.metric=${spec.acceptance.metric}，aggregate.metric=${spec.aggregate.metric}。验收量必须进入声明的测量设计：关闭旧作业（lab_job_close），以 aggregate.metric=${spec.acceptance.metric} 的新 spec 重声明并重跑；在账本另行登记同名指标不能替代。`,
 		};
 	}
 	// 三类对账全部 pass 即放行；作业保持 open 属正常（评测结束后 closed 非完成必需）

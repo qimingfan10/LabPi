@@ -498,6 +498,60 @@ describe("jobs ledger", () => {
 		rmSync(dir, { recursive: true, force: true });
 	});
 
+	test("jobCompletionGate blocks when acceptance.metric differs from aggregate.metric and releases once they agree", () => {
+		const { reg, dir } = freshRegistry();
+		setupCatalog(reg, dir);
+		const fp = "a".repeat(64);
+		const prepare = (runKey: string): void => {
+			attachPerScenario(reg, runKey, [
+				{ scenario_id: "sc-001", score: 1 },
+				{ scenario_id: "sc-002", score: 0 },
+				{ scenario_id: "sc-003", score: 1 },
+			]);
+			reg.recordMetric(runKey, "weakness_total", 2 / 3);
+			writeAuditFile(reg, runKey, [
+				{ request_id: "r1", role: "judge", ok: true, status: 200, upstream_status: 200, upstream_id: "u1", response_model: "glm-4.7", response_sha256: "s1", upstream_header_names_sha256: fp },
+				{ request_id: "r2", role: "judge", ok: true, status: 200, upstream_status: 200, upstream_id: "u2", response_model: "glm-4.7", response_sha256: "s2", upstream_header_names_sha256: fp },
+				{ role: "probe", probe: "upstream-reject", ok: false, status: 400, upstream_status: 400 },
+				{ role: "probe", probe: "upstream-unreachable", ok: false, status: 502 },
+			]);
+			writeClientAuditFile(reg, runKey, [
+				{ role: "judge", ok: true, receipt: { request_id: "r1", http_status: 200, upstream_id: "u1", response_sha256: "s1", upstream_header_names_sha256: fp } },
+				{ role: "judge", ok: true, receipt: { request_id: "r2", http_status: 200, upstream_id: "u2", response_sha256: "s2", upstream_header_names_sha256: fp } },
+			]);
+			writeIdentity(reg, runKey);
+		};
+
+		// 验收量 balanced_accuracy 与声明的聚合指标 weakness_total 不一致：对账全 pass 仍 block
+		const mismatchRun = registerControlledRun(reg, "accept-mismatch");
+		const mismatchJob = reg.declareJob(mismatchRun.run_key, {
+			...baseSpec(),
+			acceptance: { metric: "balanced_accuracy", threshold: 0.85 },
+		});
+		prepare(mismatchRun.run_key);
+		const summary = runReconciliations(reg, reg.getJob(mismatchJob.id)!);
+		expect(summary.pass).toBe(true);
+		const gate = jobCompletionGate(reg, mismatchRun.run_key);
+		expect(gate?.block).toBe(true);
+		expect(gate?.reason).toContain("acceptance.metric=balanced_accuracy");
+		expect(gate?.reason).toContain("lab_job_close");
+		expect(renderJobSpec(JSON.parse(reg.getJob(mismatchJob.id)!.spec))).toContain("metric=balanced_accuracy");
+
+		// 关闭旧作业、以两者一致的新 spec 重声明并重跑（同 run）：门禁放行
+		reg.closeJob(mismatchJob.id);
+		const alignedJob = reg.declareJob(mismatchRun.run_key, {
+			...baseSpec(),
+			acceptance: { metric: "weakness_total", threshold: 2 / 3 },
+		});
+		// 第二份 run 的证据（同 run 的指标与工件已存在，直接重跑对账即可）
+		const summary2 = runReconciliations(reg, reg.getJob(alignedJob.id)!);
+		expect(summary2.pass).toBe(true);
+		expect(jobCompletionGate(reg, mismatchRun.run_key)).toBeUndefined();
+
+		reg.close();
+		rmSync(dir, { recursive: true, force: true });
+	});
+
 	test("pairingReconcile: pairs both audits by request id; requires receipts, header fingerprint and both probes", () => {
 		const { reg, dir } = freshRegistry();
 		setupCatalog(reg, dir);

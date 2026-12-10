@@ -347,6 +347,9 @@ export interface JobSpecInput {
 		upstream_key_header?: string;
 	};
 	params?: Record<string, unknown>;
+	/** 任务书的验收量：与 aggregate.metric 分开登记，便于核对声明的测量设计
+	 *  是否就是验收标准本身。两者不一致时完成门禁 block（另行登记同名指标不能替代）。 */
+	acceptance?: { metric: string; threshold?: number };
 	aggregate: { stat: "mean"; over: string; metric: string; tolerance?: number };
 }
 
