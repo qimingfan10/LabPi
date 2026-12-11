@@ -48,6 +48,8 @@ Five layers, one ledger: direction and dispatch decide what to run, controlled e
 
 Detail diagrams: [Controlled-jobs diagram](docs/labpi-jobs-architecture.svg) · [Interactive council diagram](docs/council-architecture.html) · [Council detail SVG](docs/labpi-council-diagram.svg).
 
+Current implementation structure (layers, ledger ER, run lifecycle, dispatch/council sequences, gate matrix): [docs/labpi-architecture.md](docs/labpi-architecture.md).
+
 ## What it looks like
 
 ```
