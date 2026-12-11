@@ -264,6 +264,9 @@ export interface CouncilRow {
 	verdict?: string;
 	verdict_note?: string;
 	verdict_refs?: string;
+	/** 升级事项（JSON 数组文本）：修复清单里属于 router 或发起者的动作，执行者无权完成，
+	 *  由派发员逐项处理后续跑；与 verdict_note 分开存放，避免把跨角色事项混进执行者清单 */
+	escalations?: string;
 	created_at: string;
 	closed_at?: string;
 }
@@ -617,6 +620,7 @@ CREATE TABLE IF NOT EXISTS councils (
   verdict TEXT,
   verdict_note TEXT,
   verdict_refs TEXT,
+  escalations TEXT,
   created_at TEXT NOT NULL,
   closed_at TEXT
 );
@@ -698,6 +702,7 @@ export class LabRegistry {
 		add("runs", "hypothesis_id", "hypothesis_id TEXT");
 		add("dispatches", "parent_stage", "parent_stage TEXT");
 		add("council_messages", "severity", "severity TEXT");
+		add("councils", "escalations", "escalations TEXT");
 		add("runs", "tier", "tier TEXT NOT NULL DEFAULT 'exploratory'");
 	}
 
@@ -1749,6 +1754,7 @@ export class LabRegistry {
 		status: "approved" | "rejected" | "expired",
 		verdictNote?: string,
 		verdictRefs?: string,
+		escalations?: string,
 	): CouncilRow {
 		const council = this.getCouncil(id);
 		if (!council) throw new Error(`council 不存在: ${id}`);
@@ -1756,9 +1762,9 @@ export class LabRegistry {
 			throw new Error(`council ${id} 已关闭（${council.status}），裁决只能从 open 状态做出`);
 		this.db
 			.prepare(
-				`UPDATE councils SET status = ?, verdict = ?, verdict_note = ?, verdict_refs = ?, closed_at = ? WHERE id = ?`,
+				`UPDATE councils SET status = ?, verdict = ?, verdict_note = ?, verdict_refs = ?, escalations = ?, closed_at = ? WHERE id = ?`,
 			)
-			.run(status, status, verdictNote ?? null, verdictRefs ?? null, nowIso(), id);
+			.run(status, status, verdictNote ?? null, verdictRefs ?? null, escalations ?? null, nowIso(), id);
 		this.act(
 			"council.verdict",
 			{ lineId: council.line_id ?? undefined, runKey: council.run_key ?? undefined },

@@ -89,6 +89,7 @@ export function adjudicate(
 	verdict: "approved" | "rejected",
 	note: string,
 	refs?: string,
+	escalations?: string,
 ): CouncilRow {
 	const council = requireCouncil(reg, councilId);
 	if (council.status !== "open") {
@@ -103,8 +104,13 @@ export function adjudicate(
 					blocking.map((i) => `[R${i.round} msg#${i.msgId}] ${i.text.slice(0, 160)}`).join("；"),
 			);
 		}
+		if (escalations?.trim()) {
+			throw new Error(
+				"council approved 的裁决不允许携带升级事项：approved 意味着修复清单已全部由执行者权限内的动作完成；router 或发起者专属事项应出现在 rejected 的修复清单之外（escalations 字段）。",
+			);
+		}
 	}
-	return reg.closeCouncil(councilId, verdict, note, refs);
+	return reg.closeCouncil(councilId, verdict, note, refs, escalations);
 }
 
 /** 轮次耗尽仍未决：按 expired 关闭，run 完成门禁不得放行（fail-closed） */

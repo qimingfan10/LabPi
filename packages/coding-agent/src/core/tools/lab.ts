@@ -1842,6 +1842,12 @@ export function createLabToolDefinitions(cwd: string): LabToolDef[] {
 				verdict: Type.Union([Type.Literal("approved"), Type.Literal("rejected")]),
 				note: Type.String({ description: "Basis for the verdict; must cite concrete evidence" }),
 				refs: Type.Optional(Type.String({ description: "Evidence references backing the verdict (JSON string)" })),
+				escalations: Type.Optional(
+					Type.String({
+						description:
+							"rejected only: JSON array of cross-role prerequisites that the executor cannot perform (router-only catalog registration / evaluator audit, initiator-only brief revision or waiver). These are handled by the dispatcher outside the repair process; keep them out of note's executor checklist.",
+					}),
+				),
 			}),
 			promptGuidelines: [
 				"chair 专属：approved 放行该 run 的完成标记，rejected 打回修复；note 必须引用具体证据（已复核的 run_key、工件、指标对比）。",
@@ -1864,7 +1870,7 @@ export function createLabToolDefinitions(cwd: string): LabToolDef[] {
 						);
 					}
 				}
-				const council = adjudicate(reg(), params.council_id, params.verdict, params.note, params.refs);
+				const council = adjudicate(reg(), params.council_id, params.verdict, params.note, params.refs, params.escalations);
 				return json({
 					...council,
 					_note:

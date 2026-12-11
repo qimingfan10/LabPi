@@ -181,6 +181,30 @@ describe("council ledger", () => {
 		rmSync(dir, { recursive: true, force: true });
 	});
 
+	test("escalations: rejected verdict stores cross-role prerequisites apart from the executor checklist; approved refuses to carry them", () => {
+		const { reg, dir } = freshRegistry();
+		reg.createLine("esc");
+		const c = reg.openCouncil({ lineId: "esc", topic: "升级事项" });
+		const items = ["router 登记 eval_acc_v2.py 为 eval 目录条目", "发起者修订任务书叶子定义"];
+		const rejected = adjudicate(
+			reg,
+			c.id,
+			"rejected",
+			"执行者清单：关闭旧作业并重建声明",
+			undefined,
+			JSON.stringify(items),
+		);
+		expect(rejected.status).toBe("rejected");
+		expect(JSON.parse(reg.getCouncil(c.id)!.escalations!)).toEqual(items);
+		expect(reg.getCouncil(c.id)!.verdict_note).not.toContain("router");
+
+		// approved 不得携带升级事项：批准意味着修复清单全部由执行者权限内动作完成
+		const c2 = reg.openCouncil({ lineId: "esc", topic: "升级事项" });
+		expect(() => adjudicate(reg, c2.id, "approved", "达成", undefined, JSON.stringify(items))).toThrow(/升级事项/);
+		reg.close();
+		rmSync(dir, { recursive: true, force: true });
+	});
+
 	test("blocking: approved is refused for the whole session; a fresh council after the fix can approve", () => {
 		const { reg, dir } = freshRegistry();
 		reg.createLine("block");
