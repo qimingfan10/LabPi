@@ -854,10 +854,10 @@ export class LabRegistry {
 	/** 任务书修订的发起者确认：把「这份任务书当前内容是发起者本人的决定」写成账本事件。
 	 *  测量之后修订任务书天然可疑（照着答案出题），账本事件让复审能核对确认动作本身，
 	 *  而不是只看文件 mtime 推断作者。sha256 由调用方传入，账本记录内容指纹。 */
-	confirmBrief(input: { path: string; sha256?: string; note?: string }): void {
+	confirmBrief(input: { path: string; sha256?: string; note?: string; lineId?: string }): void {
 		this.act(
 			"brief.confirm",
-			{},
+			{ lineId: input.lineId },
 			`${input.path} sha256=${input.sha256 ?? "未提供"}${input.note ? ` ${input.note}` : ""}`,
 		);
 	}

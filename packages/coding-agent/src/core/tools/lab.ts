@@ -1,5 +1,6 @@
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { basename } from "node:path";
 import type { AgentToolResult } from "@earendil-works/pi-agent-core";
 import {
 	adjudicate,
@@ -1727,21 +1728,32 @@ export function createLabToolDefinitions(cwd: string): LabToolDef[] {
 			parameters: Type.Object({
 				brief_path: Type.String({ description: "Brief file path relative to project root" }),
 				note: Type.Optional(Type.String({ description: "What the initiator confirmed, in their words" })),
+				line_id: Type.Optional(
+					Type.String({
+						description: "Line to bind the event to (defaults to the brief basename); line-scoped lab_activity queries only see bound events",
+					}),
+				),
 			}),
 			promptGuidelines: [
-				"只在发起者明确答复确认后调用；执行者不得给自己的任务书补签字。",
+				"只在发起者明确答复确认后调用；执行者不得给自己的任务书补签字。事件按线绑定，线级查询才能看到。",
 			],
 			async execute(_id, params) {
 				const abs = resolve(cwd, params.brief_path);
 				if (!existsSync(abs)) return text(`Error: 任务书不存在: ${params.brief_path}`);
 				const digest = sha256File(abs);
-				reg().confirmBrief({ path: params.brief_path, sha256: digest, note: params.note });
+				const lineId = params.line_id ?? basename(params.brief_path).replace(/\.md$/i, "");
+				const boundLine = reg().getLine(lineId) ? lineId : undefined;
+				reg().confirmBrief({ path: params.brief_path, sha256: digest, note: params.note, lineId: boundLine });
 				return json({
 					ok: true,
 					brief_path: params.brief_path,
 					sha256: digest,
+					line_id: boundLine ?? null,
 					note: params.note ?? null,
 					confirmed_at: new Date().toISOString(),
+					_visibility: boundLine
+						? `事件已绑定线 ${boundLine}，lab_activity(line_id=${boundLine}) 可查到`
+						: "线不存在，事件为全局记录；按线查询看不到，请补 line_id",
 				});
 			},
 		}),
