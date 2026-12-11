@@ -97,6 +97,13 @@ export const LAB_TOOL_NAMES = [
 	"lab_job_get",
 	"lab_reconcile_run",
 	"lab_job_close",
+	"lab_update_hypothesis",
+	"lab_record_failure_boundary",
+	"lab_list_failure_boundaries",
+	"lab_record_closure",
+	"lab_register_paper_artifact",
+	"lab_list_paper_artifacts",
+	"lab_verify_paper_artifacts",
 ] as const;
 
 /** 方向层路由专用工具：worker 进程只执行派发方向，不做方向选择 */
@@ -111,6 +118,12 @@ const ROUTER_ONLY_DIRECTIONS = new Set([
 	"lab_decide_hypothesis",
 	"lab_noise_floor",
 	"lab_audit_evaluator",
+	// 方向元数据与论文侧对账同属 router：worker 只产生实验证据
+	"lab_update_hypothesis",
+	"lab_record_closure",
+	"lab_register_paper_artifact",
+	"lab_list_paper_artifacts",
+	"lab_verify_paper_artifacts",
 ]);
 
 let registry: LabRegistry | undefined;
@@ -376,6 +389,20 @@ export function labBeforeToolCheck(
 				block: true,
 				reason: `假设 ${hyp.id} 状态为 ${hyp.status}，只有 queued 或 running 的假设可登记 run；终态假设的证据链已关闭，另立新假设。`,
 			};
+		}
+		// MVP 闸门（机制层兜底）：controlled 派发前必须先有一条 verified 的 exploratory 雏形。
+		// 豁免走闸门问题（mvp_probe，lab_answer_question 留痕），不在执行层绕过。
+		const effectiveTier = process.env.LAB_TIER ?? "controlled";
+		if (effectiveTier === "controlled" && !getLabRegistry(cwd).hasMvpProbe(hyp.id)) {
+			const exempt = getLabRegistry(cwd)
+				.listQuestions({ hypothesisId: hyp.id })
+				.some((q) => q.field === "mvp_probe" && (q.status === "answered" || q.status === "defaulted"));
+			if (!exempt) {
+				return {
+					block: true,
+					reason: `假设 ${hyp.id} 尚无 verified 的 exploratory MVP probe（最小核心雏形）。先用 LAB_TIER=exploratory 跑一条雏形并通过 lab_verify_run，或在提问闸门回答 mvp_probe 豁免后再派 controlled。`,
+				};
+			}
 		}
 	}
 	// 熔断：连续失败的线暂停登记，必须显式恢复
@@ -1413,6 +1440,7 @@ export function createLabToolDefinitions(cwd: string): LabToolDef[] {
 					Type.Literal("residual"),
 					Type.Literal("cross_line"),
 					Type.Literal("saturation"),
+					Type.Literal("fault_probe"),
 					Type.Literal("human"),
 				]),
 				provenance_ref: Type.Optional(Type.String({ description: "Signal ref: C3, run_key, metric or line" })),
@@ -1432,6 +1460,21 @@ export function createLabToolDefinitions(cwd: string): LabToolDef[] {
 				held_out_spec: Type.Optional(Type.String({ description: "Held-out validation plan" })),
 				budget_cap: Type.Optional(Type.Number()),
 				kill_after: Type.Optional(Type.Number({ description: "Runs without gain before killing (default 3)" })),
+				mvp_spec: Type.Optional(
+					Type.String({ description: "≤40 行最小核心雏形：脚本引用 + 判定标准（controlled 派发前必须验证）" }),
+				),
+				broken_assumption: Type.Optional(
+					Type.String({ description: "打破了什么旧假设（AI 提议必填，防 A+B+C 拼接）" }),
+				),
+				core_contract: Type.Optional(
+					Type.String({ description: "核心公式与张量契约：输入输出 shape" }),
+				),
+				accel_trick: Type.Optional(Type.String({ description: "工程降维/加速巧思" })),
+				ablation_window: Type.Optional(Type.String({ description: "关键消融敏感区间" })),
+				failure_boundary: Type.Optional(Type.String({ description: "已知真实失败边界（与下一篇工作的接口）" })),
+				closure_required: Type.Optional(
+					Type.Boolean({ description: "true = supported 判定必须四维闭环齐备（退化/理论/复现/真机）" }),
+				),
 			}),
 			promptGuidelines: [
 				"propose 之后先 lab_novelty_check + lab_record_novelty，再 lab_write_brief 出任务书；prior 与 expected_gain 只参与排序，不作为证据引用。",
@@ -1453,6 +1496,13 @@ export function createLabToolDefinitions(cwd: string): LabToolDef[] {
 					heldOutSpec: params.held_out_spec,
 					budgetCap: params.budget_cap,
 					killAfter: params.kill_after,
+					mvpSpec: params.mvp_spec,
+					brokenAssumption: params.broken_assumption,
+					coreContract: params.core_contract,
+					accelTrick: params.accel_trick,
+					ablationWindow: params.ablation_window,
+					failureBoundary: params.failure_boundary,
+					closureRequired: params.closure_required,
 				});
 				return json({
 					...h,
@@ -1557,6 +1607,15 @@ export function createLabToolDefinitions(cwd: string): LabToolDef[] {
 					),
 				),
 				checked_by: Type.Optional(Type.String({ description: "Model or person who judged" })),
+				// 能力缺口矩阵一行：上游假设 vs 下游真实需求，谁覆盖了，缺口强度
+				gap: Type.Optional(
+					Type.Object({
+						upstream: Type.Optional(Type.String({ description: "该方向依赖的输入/前提假设" })),
+						downstream: Type.Optional(Type.String({ description: "下游真实环境/部署需求" })),
+						covered_by: Type.Optional(Type.String({ description: "现有工作中覆盖该缺口的最近条目（或 none）" })),
+						strength: Type.Optional(Type.Number({ description: "缺口强度 0..1；0.5 为缺省" })),
+					}),
+				),
 			}),
 			promptGuidelines: [
 				"verdict 必须基于 lab_novelty_check 的候选证据；duplicate 会终止假设，引用具体论文说明理由。",
@@ -1568,6 +1627,7 @@ export function createLabToolDefinitions(cwd: string): LabToolDef[] {
 					sources: params.evidence?.map((e) => e.source),
 					verdict: params.verdict,
 					evidenceIds: params.evidence,
+					gap: params.gap,
 					checkedBy: params.checked_by,
 				});
 				if (params.verdict === "duplicate") {
@@ -1592,6 +1652,9 @@ export function createLabToolDefinitions(cwd: string): LabToolDef[] {
 				"Question gate + brief rendering. Checks the hypothesis for must-answer fields (eval_ref, anchor_ref, held_out_spec, line binding); missing ones block. Questions with safe defaults (min effect = 2x noise floor, budget = line median) are recorded and defaulted. On pass, renders the six-section brief to briefs/<H-id>.md and queues the hypothesis for dispatch.",
 			parameters: Type.Object({
 				hypothesis_id: Type.String(),
+				tier: Type.Optional(
+					Type.String({ description: "controlled|exploratory；MVP 闸门只对 controlled 提问（默认 controlled）" }),
+				),
 			}),
 			promptGuidelines: [
 				"闸门缺项时把问题带回给发起者并等待回答（lab_answer_question），不要代答；带默认答案的问题超时可默认放行。",
@@ -1599,7 +1662,7 @@ export function createLabToolDefinitions(cwd: string): LabToolDef[] {
 			async execute(_id, params) {
 				const h = reg().getHypothesis(params.hypothesis_id);
 				if (!h) return text(`Error: hypothesis ${params.hypothesis_id} does not exist`);
-				const ctx = gatherBriefContext(reg(), h);
+				const ctx = gatherBriefContext(reg(), h, { tier: params.tier ?? "controlled" });
 				const check = checkBrief(h, ctx);
 				if (!check.pass) {
 					for (const q of check.questions) {
@@ -1635,6 +1698,259 @@ export function createLabToolDefinitions(cwd: string): LabToolDef[] {
 					defaulted: check.questions,
 					_next: "labpi.mjs dispatch --hypothesis " + h.id,
 				});
+			},
+		}),
+		defineTool({
+			name: "lab_update_hypothesis",
+			label: "Update hypothesis metadata",
+			description:
+				"Update direction-layer metadata on a hypothesis: MVP spec, the five innovation elements (broken assumption, core contract, accel trick, ablation window, failure boundary), closure requirement, plus eval/anchor/held-out/budget fields. Status transitions are NOT done here (lab_write_brief / lab_decide_hypothesis own those).",
+			parameters: Type.Object({
+				hypothesis_id: Type.String(),
+				mvp_spec: Type.Optional(Type.String()),
+				broken_assumption: Type.Optional(Type.String()),
+				core_contract: Type.Optional(Type.String()),
+				accel_trick: Type.Optional(Type.String()),
+				ablation_window: Type.Optional(Type.String()),
+				failure_boundary: Type.Optional(Type.String()),
+				closure_required: Type.Optional(
+					Type.Boolean({ description: "true = supported 判定必须四维闭环齐备" }),
+				),
+				line_id: Type.Optional(Type.String()),
+				eval_ref: Type.Optional(Type.String()),
+				anchor_ref: Type.Optional(Type.String()),
+				held_out_spec: Type.Optional(Type.String()),
+				budget_cap: Type.Optional(Type.Number()),
+				kill_after: Type.Optional(Type.Number()),
+				expected_gain: Type.Optional(Type.Number()),
+			}),
+			promptGuidelines: ["只改元数据；状态流转走 lab_write_brief / lab_decide_hypothesis。"],
+			async execute(_id, params) {
+				const { hypothesis_id, closure_required, ...rest } = params;
+				const patch: Record<string, unknown> = {};
+				const map: Record<string, string> = {
+					mvp_spec: "mvpSpec",
+					broken_assumption: "brokenAssumption",
+					core_contract: "coreContract",
+					accel_trick: "accelTrick",
+					ablation_window: "ablationWindow",
+					failure_boundary: "failureBoundary",
+					line_id: "lineId",
+					eval_ref: "evalRef",
+					anchor_ref: "anchorRef",
+					held_out_spec: "heldOutSpec",
+					budget_cap: "budgetCap",
+					kill_after: "killAfter",
+					expected_gain: "expectedGain",
+				};
+				for (const [k, v] of Object.entries(rest)) {
+					if (v !== undefined && map[k]) patch[map[k]] = v;
+				}
+				if (closure_required !== undefined) patch.closureRequired = closure_required;
+				const row = reg().updateHypothesis(hypothesis_id, patch);
+				return json(row);
+			},
+		}),
+		defineTool({
+			name: "lab_record_failure_boundary",
+			label: "Record failure boundary",
+			description:
+				"Record a stress/degradation observation where the core metric dropped sharply (跑崩). These become fault_probe direction signals: unexplained failure boundaries are candidate research problems. The run must already exist; the drop ratio is computed from baseline/stressed when omitted.",
+			parameters: Type.Object({
+				run_key: Type.String(),
+				condition: Type.String({ description: "退化/压力条件：去模块X、噪声σ、分布偏移、极端输入…" }),
+				metric: Type.Optional(Type.String({ description: "受影响的核心指标" })),
+				baseline: Type.Optional(Type.Number({ description: "正常条件下的指标值" })),
+				stressed: Type.Optional(Type.Number({ description: "该条件下的指标值" })),
+				drop_ratio: Type.Optional(Type.Number({ description: "缺省由 (baseline-stressed)/baseline 计算" })),
+				note: Type.Optional(Type.String()),
+			}),
+			promptGuidelines: [
+				"复现/实验跑到崩时如实登记边界，不要只记录成功；drop_ratio ≥ 0.3 的边界会进入方向信号，是 idea 的原料。",
+			],
+			async execute(_id, params) {
+				const boundLine = process.env.LAB_LINE_ID;
+				if (boundLine) {
+					const run = reg().getRun(params.run_key);
+					if (run && run.line_id !== boundLine) {
+						return text(`Error: run ${params.run_key} 属于线 ${run.line_id}，与本次派发绑定的线 ${boundLine} 不一致`);
+					}
+				}
+				const row = reg().recordFailureBoundary({
+					runKey: params.run_key,
+					condition: params.condition,
+					metric: params.metric,
+					baseline: params.baseline,
+					stressed: params.stressed,
+					dropRatio: params.drop_ratio,
+					note: params.note,
+				});
+				return json({ ...row, _next: "drop_ratio ≥ 0.3 时该边界会出现在 lab_hypothesis_signals 的 fault_probe 信号里" });
+			},
+		}),
+		defineTool({
+			name: "lab_list_failure_boundaries",
+			label: "List failure boundaries",
+			description: "List recorded failure boundaries (optionally filtered by line / hypothesis / run).",
+			parameters: Type.Object({
+				line_id: Type.Optional(Type.String()),
+				hypothesis_id: Type.Optional(Type.String()),
+				run_key: Type.Optional(Type.String()),
+				limit: Type.Optional(Type.Number()),
+			}),
+			async execute(_id, params) {
+				const rows = reg().listFailureBoundaries({
+					lineId: params.line_id,
+					hypothesisId: params.hypothesis_id,
+					runKey: params.run_key,
+					limit: params.limit,
+				});
+				if (rows.length === 0) return text("(no failure boundaries recorded)");
+				return text(
+					[
+						"id\trun\tcondition\tmetric\tbaseline\tstressed\tdrop_ratio",
+						...rows.map(
+							(b) =>
+								`FB${b.id}\t${b.run_key}\t${b.condition.slice(0, 60)}\t${b.metric ?? "-"}\t${b.baseline ?? "-"}\t${b.stressed ?? "-"}\t${b.drop_ratio != null ? `${(b.drop_ratio * 100).toFixed(1)}%` : "-"}`,
+						),
+					].join("\n"),
+				);
+			},
+		}),
+		defineTool({
+			name: "lab_record_closure",
+			label: "Record four-dimension closure",
+			description:
+				"Record evidence for the four-dimension closure of a hypothesis: degradation (退化输入自恃性), theory (理论收敛与复杂度), repro (一键开源复现), physical (大规模真机/物理实证). Each dimension carries evidence refs (run keys / artifact paths) or a note. Required before lab_decide_hypothesis returns supported when closure_required=1.",
+			parameters: Type.Object({
+				hypothesis_id: Type.String(),
+				dimension: Type.Union([
+					Type.Literal("degradation"),
+					Type.Literal("theory"),
+					Type.Literal("repro"),
+					Type.Literal("physical"),
+				]),
+				evidence: Type.Optional(Type.Array(Type.String({ description: "run_key 或工件路径" }))),
+				note: Type.Optional(Type.String()),
+			}),
+			promptGuidelines: [
+				"四个维度逐条登记（每次一个 dimension），evidence 必须是真实 run_key/工件，禁止编造。",
+			],
+			async execute(_id, params) {
+				const hyp = reg().getHypothesis(params.hypothesis_id);
+				if (!hyp) return text(`Error: hypothesis ${params.hypothesis_id} does not exist`);
+				let closure: Record<string, { evidence?: string[]; note?: string }> = {};
+				try {
+					closure = JSON.parse(hyp.closure_json ?? "{}") as typeof closure;
+				} catch {
+					closure = {};
+				}
+				closure[params.dimension] = { evidence: params.evidence ?? [], note: params.note };
+				const row = reg().updateHypothesis(params.hypothesis_id, { closureJson: JSON.stringify(closure) });
+				const missing = ["degradation", "theory", "repro", "physical"].filter((k) => !closure[k]);
+				return json({
+					hypothesis: row,
+					closure,
+					missing,
+					_next:
+						missing.length === 0
+							? "四维闭环齐备；closure_required 的假设可判 supported"
+							: `还缺 ${missing.join(" / ")} 维度`,
+				});
+			},
+		}),
+		defineTool({
+			name: "lab_register_paper_artifact",
+			label: "Register paper artifact",
+			description:
+				"Anchor a figure / table / text claim in the paper to ledger evidence: a verified run plus either an artifact path (checksum-registered) or a metric name. Every number in the paper should trace back to a verified run through this registry.",
+			parameters: Type.Object({
+				kind: Type.Union([Type.Literal("figure"), Type.Literal("table"), Type.Literal("text_claim")]),
+				ref: Type.String({ description: "论文中的位置：Fig.3 / Table 2 / §5.1" }),
+				run_key: Type.Optional(Type.String({ description: "数据来源 run（必须已 verified）" })),
+				artifact_path: Type.Optional(Type.String({ description: "相对 runs/<run_key>/ 的工件路径" })),
+				metric_name: Type.Optional(Type.String({ description: "表格数字对应的指标名" })),
+				claim_id: Type.Optional(Type.Number({ description: "关联 claim 编号 C-xxx" })),
+				note: Type.Optional(Type.String()),
+			}),
+			promptGuidelines: [
+				"登记前确认 run 已 lab_verify_run 通过；figure 用 artifact_path，表格数字用 metric_name。",
+			],
+			async execute(_id, params) {
+				const row = reg().registerPaperArtifact({
+					kind: params.kind,
+					ref: params.ref,
+					runKey: params.run_key,
+					artifactPath: params.artifact_path,
+					metricName: params.metric_name,
+					claimId: params.claim_id,
+					note: params.note,
+				});
+				return json({ ...row, _next: "lab_verify_paper_artifacts 复核锚定" });
+			},
+		}),
+		defineTool({
+			name: "lab_list_paper_artifacts",
+			label: "List paper artifacts",
+			description: "List paper-side artifact anchors (optionally filtered by run / kind).",
+			parameters: Type.Object({
+				run_key: Type.Optional(Type.String()),
+				kind: Type.Optional(Type.String({ description: "figure|table|text_claim" })),
+				limit: Type.Optional(Type.Number()),
+			}),
+			async execute(_id, params) {
+				const rows = reg().listPaperArtifacts({ runKey: params.run_key, kind: params.kind, limit: params.limit });
+				if (rows.length === 0) return text("(no paper artifacts registered)");
+				return text(
+					[
+						"id\tkind\tref\trun\tartifact\tmetric\tverified_at",
+						...rows.map(
+							(r) =>
+								`P${r.id}\t${r.kind}\t${r.ref}\t${r.run_key ?? "-"}\t${r.artifact_path ?? "-"}\t${r.metric_name ?? "-"}\t${r.verified_at ?? "-"}`,
+						),
+					].join("\n"),
+				);
+			},
+		}),
+		defineTool({
+			name: "lab_verify_paper_artifacts",
+			label: "Verify paper artifacts",
+			description:
+				"Re-check paper artifact anchors: artifact files must still hash to the ledger-registered checksum and referenced metrics must exist in the ledger. Passes are stamped verified_at; mismatches are reported (and must be fixed before the paper cites them).",
+			parameters: Type.Object({
+				run_key: Type.Optional(Type.String({ description: "只核验该 run 的锚定；缺省核验全部" })),
+			}),
+			async execute(_id, params) {
+				const rows = reg().listPaperArtifacts({ runKey: params.run_key, limit: 1000 });
+				const outcomes = rows.map((r) => {
+					if (!r.run_key) return { id: r.id, ref: r.ref, status: "unanchored" };
+					const run = reg().getRun(r.run_key);
+					if (!run) return { id: r.id, ref: r.ref, status: "missing-run" };
+					if (run.verification !== "verified")
+						return { id: r.id, ref: r.ref, status: `run-${run.verification ?? "unverified"}` };
+					if (r.artifact_path) {
+						const abs = join(reg().runDir(r.run_key), r.artifact_path);
+						if (!existsSync(abs)) return { id: r.id, ref: r.ref, status: "missing-artifact" };
+						const sha = sha256File(abs);
+						// 同路径多次 attach 时取最新一行的 checksum
+						const rec = reg()
+							.listArtifacts(r.run_key)
+							.filter((a) => a.rel_path === r.artifact_path)
+							.at(-1);
+						const ok = Boolean(rec && rec.checksum === sha);
+						if (ok) reg().markPaperArtifactVerified(r.id, new Date().toISOString());
+						return { id: r.id, ref: r.ref, status: ok ? "verified" : "mismatch" };
+					}
+					if (r.metric_name) {
+						const m = reg().listMetrics({ runKey: r.run_key, name: r.metric_name });
+						const ok = m.length > 0;
+						if (ok) reg().markPaperArtifactVerified(r.id, new Date().toISOString());
+						return { id: r.id, ref: r.ref, status: ok ? "verified" : "missing-metric" };
+					}
+					return { id: r.id, ref: r.ref, status: "unanchored" };
+				});
+				const problems = outcomes.filter((o) => !["verified", "unanchored"].includes(o.status));
+				return json({ checked: outcomes.length, problems: problems.length, outcomes });
 			},
 		}),
 		defineTool({

@@ -17,7 +17,7 @@ export function assertTransition(from: string, to: string): void {
 
 // ---------- 可计算信号：方向提议的原料，全部取自账本既有事实 ----------
 
-export type SignalKind = "claim_conflict" | "residual" | "cross_line" | "saturation";
+export type SignalKind = "claim_conflict" | "residual" | "cross_line" | "saturation" | "fault_probe";
 
 export interface Signal {
 	kind: SignalKind;
@@ -222,7 +222,39 @@ function saturationSignals(reg: LabRegistry, window: number, max: number): Signa
 	return out;
 }
 
-/** 从账本既有事实抽取方向提议的原料：判断冲突、未解释残差、跨线配置差、评测器饱和 */
+/** 失效边界信号：把"复现跑到崩"的观测转成方向提议原料。
+ *  只取 drop_ratio ≥ 0.3 的边界——核心指标骤降意味着现有认识没覆盖这个条件，是断层候选。
+ *  同一假设的多条边界合并为一条信号，evidence_refs 保留全部 run_key。 */
+function faultProbeSignals(reg: LabRegistry, max: number, minDrop = 0.3): Signal[] {
+	const out: Signal[] = [];
+	const byHyp = new Map<string, { lineId?: string; refs: string[]; items: string[] }>();
+	for (const b of reg.listFailureBoundaries({ limit: 200 })) {
+		if (b.drop_ratio === null || b.drop_ratio === undefined) continue;
+		if (b.drop_ratio < minDrop) continue;
+		const key = b.hypothesis_id ?? b.line_id ?? b.run_key;
+		let slot = byHyp.get(key);
+		if (!slot) {
+			slot = { lineId: b.line_id ?? undefined, refs: [], items: [] };
+			byHyp.set(key, slot);
+		}
+		slot.refs.push(b.run_key);
+		slot.items.push(
+			`${b.condition}${b.metric ? `@${b.metric}` : ""} 下降 ${(b.drop_ratio * 100).toFixed(1)}%`,
+		);
+	}
+	for (const [key, slot] of byHyp) {
+		if (out.length >= max) break;
+		out.push({
+			kind: "fault_probe",
+			line_id: slot.lineId,
+			evidence_refs: [...new Set(slot.refs)],
+			summary: `${key} 的失效边界：${slot.items.slice(0, 3).join("；")}${slot.items.length > 3 ? " 等" : ""}。当前认识未覆盖该条件，值得提出解释性假设（为什么在这里崩、什么机制能补救）`,
+		});
+	}
+	return out;
+}
+
+/** 从账本既有事实抽取方向提议的原料：判断冲突、未解释残差、跨线配置差、评测器饱和、失效边界 */
 export function collectSignals(reg: LabRegistry, opts: SignalOptions = {}): Signal[] {
 	const max = opts.maxPerKind ?? 5;
 	const window = opts.saturationWindow ?? 4;
@@ -231,6 +263,7 @@ export function collectSignals(reg: LabRegistry, opts: SignalOptions = {}): Sign
 	signals.push(...residualSignals(reg, { cvThreshold: opts.cvThreshold ?? 0.15 }, max));
 	signals.push(...crossLineSignals(reg, max));
 	signals.push(...saturationSignals(reg, window, max));
+	signals.push(...faultProbeSignals(reg, max));
 	return signals;
 }
 
@@ -242,6 +275,8 @@ export interface RankComponents {
 	anchorStrength: number;
 	anchorDefaulted: boolean;
 	noveltyFactor: number;
+	/** 能力缺口强度（0..1）；缺省 0.5 使 (0.6+0.8×gap) 因子为 1，保持旧行为 */
+	gapStrength: number;
 	learnability: number;
 	noiseDefaulted: boolean;
 	score: number;
@@ -320,10 +355,21 @@ function anchorStrengthOf(reg: LabRegistry, anchorRef?: string): { strength: num
 	return { strength: ANCHOR_STRENGTH[anchor.strength] ?? 0.5, defaulted: false };
 }
 
-function noveltyFactorOf(reg: LabRegistry, hypothesisId: string): number {
+function noveltyFactorOf(reg: LabRegistry, hypothesisId: string): { factor: number; gapStrength: number } {
 	const check = reg.latestNoveltyCheck(hypothesisId);
-	if (!check) return 0.5;
-	return NOVELTY_FACTOR[check.verdict] ?? 0.5;
+	if (!check) return { factor: 0.5, gapStrength: 0.5 };
+	// 能力缺口强度进入新颖性因子：缺省 0.5 → (0.6+0.8×0.5)=1，不改变旧行为
+	let gapStrength = 0.5;
+	if (check.gap_json) {
+		try {
+			const g = JSON.parse(check.gap_json) as { strength?: number };
+			const s = Number(g.strength);
+			if (Number.isFinite(s)) gapStrength = Math.max(0, Math.min(1, s));
+		} catch {
+			// gap_json 损坏时按缺省处理
+		}
+	}
+	return { factor: (NOVELTY_FACTOR[check.verdict] ?? 0.5) * (0.6 + 0.8 * gapStrength), gapStrength };
 }
 
 function childrenOf(reg: LabRegistry, id: string): number {
@@ -341,13 +387,15 @@ export function rankHypothesis(reg: LabRegistry, h: HypothesisRow): RankComponen
 	if (!noise.defaulted && h.expected_gain !== undefined && h.expected_gain !== null) {
 		learnability = Math.min(1, Math.max(0, h.expected_gain / (2 * noise.sd)));
 	}
-	const score = sigmoid(10 * (q - 0.5)) * (1 / (1 + children)) * anchor.strength * novelty * learnability;
+	const score =
+		sigmoid(10 * (q - 0.5)) * (1 / (1 + children)) * anchor.strength * novelty.factor * learnability;
 	return {
 		q,
 		children,
 		anchorStrength: anchor.strength,
 		anchorDefaulted: anchor.defaulted,
-		noveltyFactor: novelty,
+		noveltyFactor: novelty.factor,
+		gapStrength: novelty.gapStrength,
 		learnability,
 		noiseDefaulted: noise.defaulted,
 		score,
@@ -385,6 +433,10 @@ export function hypothesisContext(reg: LabRegistry, id: string): string {
 		parts.push(`锚: ${h.anchor_ref}${a ? `（${a.kind}/${a.strength}）` : "（未登记）"}`);
 	}
 	if (h.held_out_spec) parts.push(`留出方案: ${h.held_out_spec}`);
+	if (h.mvp_spec) parts.push(`MVP: ${h.mvp_spec}`);
+	if (h.broken_assumption) parts.push(`打破的旧假设: ${h.broken_assumption}`);
+	if (h.core_contract) parts.push(`核心契约: ${h.core_contract}`);
+	if (h.failure_boundary) parts.push(`已知失败边界: ${h.failure_boundary}`);
 	parts.push(`预算上限: ${h.budget_cap ?? "未设"}，停止条件: ${h.kill_after ?? 3} 次无增益`);
 	const novelty = reg.listNoveltyChecks(id);
 	if (novelty.length > 0) {
@@ -397,7 +449,7 @@ export function hypothesisContext(reg: LabRegistry, id: string): string {
 		try {
 			const c = JSON.parse(h.rank_components) as RankComponents;
 			parts.push(
-				`排序: ${c.score.toFixed(3)}（分位 ${c.q.toFixed(2)}、子代 ${c.children}、锚 ${c.anchorStrength.toFixed(2)}${c.anchorDefaulted ? " 默认" : ""}、新颖 ${c.noveltyFactor.toFixed(2)}、可学 ${c.learnability.toFixed(2)}${c.noiseDefaulted ? " 噪声底默认" : ""}）`,
+				`排序: ${c.score.toFixed(3)}（分位 ${c.q.toFixed(2)}、子代 ${c.children}、锚 ${c.anchorStrength.toFixed(2)}${c.anchorDefaulted ? " 默认" : ""}、新颖 ${c.noveltyFactor.toFixed(2)}、缺口 ${c.gapStrength?.toFixed(2) ?? "0.50"}、可学 ${c.learnability.toFixed(2)}${c.noiseDefaulted ? " 噪声底默认" : ""}）`,
 			);
 		} catch {
 			// 排序分量损坏时跳过展示，不影响其余上下文

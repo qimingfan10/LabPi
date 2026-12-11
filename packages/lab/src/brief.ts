@@ -27,10 +27,27 @@ export interface BriefContext {
 	noiseFloorSd?: number;
 	/** 该线历史单 run 预算中位数 */
 	lineMedianBudget?: number;
+	/** 本次派发的 tier（dispatch 默认 controlled）：MVP 闸门只对 controlled 生效 */
+	tier?: string;
+	/** 该假设名下是否已有 verified 的 exploratory MVP probe */
+	mvpProbeExists?: boolean;
+	/** 是否已通过 mvp_probe 问题显式豁免（answered/defaulted） */
+	mvpExempt?: boolean;
 }
 
-export function gatherBriefContext(reg: LabRegistry, h: HypothesisRow): BriefContext {
+export function gatherBriefContext(
+	reg: LabRegistry,
+	h: HypothesisRow,
+	opts: { tier?: string } = {},
+): BriefContext {
 	const ctx: BriefContext = {};
+	if (opts.tier) ctx.tier = opts.tier;
+	if (h.id) {
+		ctx.mvpProbeExists = reg.hasMvpProbe(h.id);
+		ctx.mvpExempt = reg
+			.listQuestions({ hypothesisId: h.id })
+			.some((q) => q.field === "mvp_probe" && (q.status === "answered" || q.status === "defaulted"));
+	}
 	if (h.line_id) {
 		const evs = reg.listEvaluators({ lineId: h.line_id });
 		const sds: number[] = [];
@@ -58,6 +75,27 @@ export function checkBrief(h: HypothesisRow, ctx: BriefContext = {}): BriefCheck
 	if (!h.anchor_ref) missing.push("anchor_ref（锚：held-out 划分、隐藏场景、固定预算或外部验证器）");
 	if (!h.held_out_spec) missing.push("held_out_spec（留出验证方案：哪部分场景不参与选择、如何判定同向）");
 	if (!h.line_id) missing.push("line_id（目标实验线）");
+	if (!h.mvp_spec) missing.push("mvp_spec（≤40 行最小核心雏形：脚本引用 + 判定标准；先跑 exploratory 验证再上 controlled）");
+	// 五大创新要素之一必填：AI 提议必须写明打破了什么旧假设（防 A+B+C 拼接），人工提议只提醒
+	if (!h.broken_assumption) {
+		if (h.provenance && h.provenance !== "human") {
+			missing.push("broken_assumption（打破的旧假设；AI 提议必填，说不清就说明是增量拼接）");
+		} else {
+			notes.push("broken_assumption 未填：建议补上打破的旧假设，便于新颖性判定与审稿定位");
+		}
+	}
+	if (!h.core_contract || !h.accel_trick || !h.ablation_window || !h.failure_boundary) {
+		notes.push(
+			[
+				!h.core_contract ? "core_contract（核心公式与张量契约）" : null,
+				!h.accel_trick ? "accel_trick（降维/加速巧思）" : null,
+				!h.ablation_window ? "ablation_window（消融敏感区间）" : null,
+				!h.failure_boundary ? "failure_boundary（已知失败边界）" : null,
+			]
+				.filter(Boolean)
+				.join("、") + " 未填：出任务书前建议补全五大创新要素",
+		);
+	}
 
 	if (h.expected_gain === undefined || h.expected_gain === null) {
 		if (ctx.noiseFloorSd !== undefined && ctx.noiseFloorSd > 0) {
@@ -86,6 +124,18 @@ export function checkBrief(h: HypothesisRow, ctx: BriefContext = {}): BriefCheck
 	}
 	if (h.discriminator.trim().length < 8) {
 		notes.push("discriminator 过短：备择解释的区分条件应具体到可观测结果，建议补充");
+	}
+	// MVP 闸门：controlled 派发前必须已有 verified 的 exploratory 雏形；无 probe 且未显式豁免 → 硬阻断。
+	// 豁免路径：dispatch 会登记 mvp_probe 问题，用 lab_answer_question（含 use_default）回答后重派。
+	if (ctx.tier === "controlled" && ctx.mvpProbeExists === false && !ctx.mvpExempt) {
+		missing.push(
+			"mvp_probe（该假设尚无 verified 的 exploratory MVP probe：先用 --tier exploratory 跑一条最小雏形并通过复核；确需跳过时先回答 mvp_probe 问题，用 lab_answer_question use_default 留痕）",
+		);
+		questions.push({
+			field: "mvp_probe",
+			question: "该假设尚无 verified 的 exploratory MVP probe。是否豁免 MVP 直接进入 controlled？",
+			defaultAnswer: "exempt（人工豁免，记入 questions 表）",
+		});
 	}
 	if (h.status === "proposed") {
 		notes.push("假设尚未通过新颖性检查：出任务书前先 lab_novelty_check 并 lab_record_novelty");
@@ -117,6 +167,20 @@ Statement: ${h.statement}
 Prediction: ${h.prediction}
 Discriminator: ${h.discriminator}
 Provenance: ${h.provenance}${h.provenance_ref ? ` (${h.provenance_ref})` : ""}
+
+## 0. MVP 与创新要素
+
+MVP 雏形（≤40 行）：${h.mvp_spec ?? "（未登记）"}
+
+打破的旧假设：${h.broken_assumption ?? "（未登记）"}
+
+核心契约（公式与张量 shape）：${h.core_contract ?? "（未登记）"}
+
+降维/加速巧思：${h.accel_trick ?? "（未登记）"}
+
+消融敏感区间：${h.ablation_window ?? "（未登记）"}
+
+已知失败边界：${h.failure_boundary ?? "（未登记）"}
 
 ## 1. Line
 

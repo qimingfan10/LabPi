@@ -142,7 +142,23 @@ export interface HypothesisRow {
 	held_out_spec?: string;
 	budget_cap?: number;
 	kill_after?: number;
-	/** claim_conflict | residual | cross_line | saturation | human */
+	/** ≤40 行最小核心雏形：脚本引用 + 判定标准（MVP 闸门） */
+	mvp_spec?: string;
+	/** 打破了什么旧假设（新颖性判定对照点；防 A+B+C 拼接） */
+	broken_assumption?: string;
+	/** 核心公式与张量契约（输入输出 shape） */
+	core_contract?: string;
+	/** 工程降维/加速巧思 */
+	accel_trick?: string;
+	/** 关键消融敏感区间 */
+	ablation_window?: string;
+	/** 已知真实失败边界（与下一篇工作的接口） */
+	failure_boundary?: string;
+	/** 1 = supported 判定必须四维闭环齐备 */
+	closure_required?: number;
+	/** 四维闭环 JSON：{degradation,theory,repro,physical} 各带 evidence/note */
+	closure_json?: string;
+	/** claim_conflict | residual | cross_line | saturation | fault_probe | human */
 	provenance: string;
 	provenance_ref?: string;
 	status: string;
@@ -169,6 +185,13 @@ export interface HypothesisInput {
 	heldOutSpec?: string;
 	budgetCap?: number;
 	killAfter?: number;
+	mvpSpec?: string;
+	brokenAssumption?: string;
+	coreContract?: string;
+	accelTrick?: string;
+	ablationWindow?: string;
+	failureBoundary?: string;
+	closureRequired?: boolean;
 	provenance: string;
 	provenanceRef?: string;
 }
@@ -184,6 +207,8 @@ export interface NoveltyCheckRow {
 	verdict: string;
 	/** 证据论文列表 JSON */
 	evidence_ids?: string;
+	/** 能力缺口矩阵一行：{upstream, downstream, covered_by, strength} */
+	gap_json?: string;
 	checked_by?: string;
 	checked_at: string;
 }
@@ -233,8 +258,65 @@ export interface DispatchRow {
 	exit_code?: number;
 	summary?: string;
 	log_path?: string;
+	/** 执行该派发所用模型与 provider（异构编排可审计性） */
+	model?: string;
+	provider?: string;
 	started_at: string;
 	finished_at?: string;
+}
+
+/** 失效边界：把"跑到崩"的观测变成方向层一等信号（退化/压力条件下核心指标骤降）。
+ *  run 必须属于本线；drop_ratio 由 (baseline-stressed)/baseline 自动计算。 */
+export interface FailureBoundaryInput {
+	runKey: string;
+	lineId?: string;
+	hypothesisId?: string;
+	condition: string;
+	metric?: string;
+	baseline?: number;
+	stressed?: number;
+	dropRatio?: number;
+	note?: string;
+}
+
+export interface FailureBoundaryRow {
+	id: number;
+	run_key: string;
+	line_id?: string;
+	hypothesis_id?: string;
+	condition: string;
+	metric?: string;
+	baseline?: number;
+	stressed?: number;
+	drop_ratio?: number;
+	note?: string;
+	created_at: string;
+}
+
+/** 论文侧对账：figure/table 的每个数字必须锚定 verified run 的工件或指标 */
+export interface PaperArtifactInput {
+	kind: "figure" | "table" | "text_claim";
+	ref: string;
+	runKey?: string;
+	artifactPath?: string;
+	metricName?: string;
+	sourceSha256?: string;
+	claimId?: number;
+	note?: string;
+}
+
+export interface PaperArtifactRow {
+	id: number;
+	kind: string;
+	ref: string;
+	run_key?: string;
+	artifact_path?: string;
+	metric_name?: string;
+	source_sha256?: string;
+	claim_id?: number;
+	note?: string;
+	created_at: string;
+	verified_at?: string;
 }
 
 /** 锚：改进信号所依附的、模型改不动的对象 */
@@ -665,6 +747,35 @@ CREATE TABLE IF NOT EXISTS reconciliations (
   note TEXT, ts TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_recon_job ON reconciliations(job_id);
+CREATE TABLE IF NOT EXISTS failure_boundaries (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  run_key TEXT NOT NULL REFERENCES runs(run_key),
+  line_id TEXT,
+  hypothesis_id TEXT,
+  condition TEXT NOT NULL,
+  metric TEXT,
+  baseline REAL,
+  stressed REAL,
+  drop_ratio REAL,
+  note TEXT,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_failure_boundaries_line ON failure_boundaries(line_id);
+CREATE INDEX IF NOT EXISTS idx_failure_boundaries_hypothesis ON failure_boundaries(hypothesis_id);
+CREATE TABLE IF NOT EXISTS paper_artifacts (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  kind TEXT NOT NULL,
+  ref TEXT NOT NULL,
+  run_key TEXT,
+  artifact_path TEXT,
+  metric_name TEXT,
+  source_sha256 TEXT,
+  claim_id INTEGER,
+  note TEXT,
+  created_at TEXT NOT NULL,
+  verified_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_paper_artifacts_run ON paper_artifacts(run_key);
 `;
 
 export class LabRegistry {
@@ -704,6 +815,20 @@ export class LabRegistry {
 		add("council_messages", "severity", "severity TEXT");
 		add("councils", "escalations", "escalations TEXT");
 		add("runs", "tier", "tier TEXT NOT NULL DEFAULT 'exploratory'");
+		// 异构编排：模型身份入派发表（可审计"谁在用什么模型发言"）
+		add("dispatches", "model", "model TEXT");
+		add("dispatches", "provider", "provider TEXT");
+		// 方向层扩展：MVP 闸门、五大创新要素、四维闭环
+		add("hypotheses", "mvp_spec", "mvp_spec TEXT");
+		add("hypotheses", "broken_assumption", "broken_assumption TEXT");
+		add("hypotheses", "core_contract", "core_contract TEXT");
+		add("hypotheses", "accel_trick", "accel_trick TEXT");
+		add("hypotheses", "ablation_window", "ablation_window TEXT");
+		add("hypotheses", "failure_boundary", "failure_boundary TEXT");
+		add("hypotheses", "closure_required", "closure_required INTEGER NOT NULL DEFAULT 0");
+		add("hypotheses", "closure_json", "closure_json TEXT");
+		// 能力缺口矩阵：新颖性检查附带缺口四元组
+		add("novelty_checks", "gap_json", "gap_json TEXT");
 	}
 
 	close(): void {
@@ -1202,8 +1327,10 @@ export class LabRegistry {
 			.prepare(
 				`INSERT INTO hypotheses (id, line_id, parent_run, parent_hypothesis, statement, prediction, discriminator,
 				   prior, expected_gain, eval_ref, anchor_ref, held_out_spec, budget_cap, kill_after,
+				   mvp_spec, broken_assumption, core_contract, accel_trick, ablation_window, failure_boundary,
+				   closure_required,
 				   provenance, provenance_ref, status, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'proposed', ?)`,
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'proposed', ?)`,
 			)
 			.run(
 				id,
@@ -1220,6 +1347,13 @@ export class LabRegistry {
 				input.heldOutSpec ?? null,
 				input.budgetCap ?? null,
 				input.killAfter ?? 3,
+				input.mvpSpec ?? null,
+				input.brokenAssumption ?? null,
+				input.coreContract ?? null,
+				input.accelTrick ?? null,
+				input.ablationWindow ?? null,
+				input.failureBoundary ?? null,
+				input.closureRequired ? 1 : 0,
 				input.provenance,
 				input.provenanceRef ?? null,
 				nowIso(),
@@ -1264,6 +1398,14 @@ export class LabRegistry {
 			killAfter?: number;
 			expectedGain?: number | null;
 			decisionNote?: string;
+			mvpSpec?: string | null;
+			brokenAssumption?: string | null;
+			coreContract?: string | null;
+			accelTrick?: string | null;
+			ablationWindow?: string | null;
+			failureBoundary?: string | null;
+			closureRequired?: boolean;
+			closureJson?: string | null;
 		},
 	): HypothesisRow {
 		const hyp = this.getHypothesis(id);
@@ -1284,11 +1426,21 @@ export class LabRegistry {
 			kill_after: patch.killAfter ?? hyp.kill_after,
 			expected_gain: patch.expectedGain === undefined ? hyp.expected_gain : patch.expectedGain,
 			decision_note: patch.decisionNote ?? hyp.decision_note,
+			mvp_spec: patch.mvpSpec === undefined ? hyp.mvp_spec : patch.mvpSpec,
+			broken_assumption: patch.brokenAssumption === undefined ? hyp.broken_assumption : patch.brokenAssumption,
+			core_contract: patch.coreContract === undefined ? hyp.core_contract : patch.coreContract,
+			accel_trick: patch.accelTrick === undefined ? hyp.accel_trick : patch.accelTrick,
+			ablation_window: patch.ablationWindow === undefined ? hyp.ablation_window : patch.ablationWindow,
+			failure_boundary: patch.failureBoundary === undefined ? hyp.failure_boundary : patch.failureBoundary,
+			closure_required: patch.closureRequired === undefined ? hyp.closure_required : patch.closureRequired ? 1 : 0,
+			closure_json: patch.closureJson === undefined ? hyp.closure_json : patch.closureJson,
 		};
 		this.db
 			.prepare(
 				`UPDATE hypotheses SET status = ?, line_id = ?, eval_ref = ?, anchor_ref = ?, held_out_spec = ?,
-				   budget_cap = ?, kill_after = ?, expected_gain = ?, decision_note = ? WHERE id = ?`,
+				   budget_cap = ?, kill_after = ?, expected_gain = ?, decision_note = ?,
+				   mvp_spec = ?, broken_assumption = ?, core_contract = ?, accel_trick = ?, ablation_window = ?,
+				   failure_boundary = ?, closure_required = ?, closure_json = ? WHERE id = ?`,
 			)
 			.run(
 				next.status,
@@ -1300,6 +1452,14 @@ export class LabRegistry {
 				next.kill_after ?? 3,
 				next.expected_gain ?? null,
 				next.decision_note ?? null,
+				next.mvp_spec ?? null,
+				next.broken_assumption ?? null,
+				next.core_contract ?? null,
+				next.accel_trick ?? null,
+				next.ablation_window ?? null,
+				next.failure_boundary ?? null,
+				next.closure_required ?? 0,
+				next.closure_json ?? null,
 				id,
 			);
 		if (patch.status && patch.status !== hyp.status) {
@@ -1341,6 +1501,27 @@ export class LabRegistry {
 					`run ${opts.runKey} 的 tier 为 ${run.tier ?? "exploratory"}，supported 判定必须以 controlled run 为支撑（exploratory run 是探索数据，升级为 controlled 需声明作业重跑）`,
 				);
 			}
+			// 四维立体闭环（可选硬门禁）：closure_required=1 时四键必须带证据
+			if (hyp.closure_required) {
+				let closure: Record<string, { evidence?: unknown[]; note?: string }> = {};
+				try {
+					closure = JSON.parse(hyp.closure_json ?? "{}") as typeof closure;
+				} catch {
+					closure = {};
+				}
+				const holes = ["degradation", "theory", "repro", "physical"].filter((k) => {
+					const c = closure[k];
+					if (!c) return true;
+					const hasEvidence = Array.isArray(c.evidence) && c.evidence.length > 0;
+					const hasNote = typeof c.note === "string" && c.note.trim().length > 0;
+					return !(hasEvidence || hasNote);
+				});
+				if (holes.length > 0) {
+					throw new Error(
+						`假设 ${id} 要求四维闭环，但 ${holes.join(" / ")} 缺证据（先 lab_record_closure 补齐再判定 supported）`,
+					);
+				}
+			}
 		}
 		this.db
 			.prepare(`UPDATE hypotheses SET status = ?, decided_run = ?, decision_note = ?, decided_at = ? WHERE id = ?`)
@@ -1361,13 +1542,16 @@ export class LabRegistry {
 		sources?: unknown;
 		verdict: "novel" | "adjacent" | "duplicate" | "insufficient";
 		evidenceIds?: unknown;
+		/** 能力缺口矩阵一行：{upstream, downstream, covered_by, strength} */
+		gap?: { upstream?: string; downstream?: string; coveredBy?: string; covered_by?: string; strength?: number };
 		checkedBy?: string;
 	}): NoveltyCheckRow {
 		if (!this.getHypothesis(input.hypothesisId)) throw new Error(`假设不存在: ${input.hypothesisId}`);
+		const gap = input.gap === undefined ? null : JSON.stringify(input.gap);
 		this.db
 			.prepare(
-				`INSERT INTO novelty_checks (hypothesis_id, query, sources, verdict, evidence_ids, checked_by, checked_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+				`INSERT INTO novelty_checks (hypothesis_id, query, sources, verdict, evidence_ids, gap_json, checked_by, checked_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
 			)
 			.run(
 				input.hypothesisId,
@@ -1375,6 +1559,7 @@ export class LabRegistry {
 				input.sources === undefined ? null : JSON.stringify(input.sources),
 				input.verdict,
 				input.evidenceIds === undefined ? null : JSON.stringify(input.evidenceIds),
+				gap,
 				input.checkedBy ?? null,
 				nowIso(),
 			);
@@ -1561,11 +1746,13 @@ export class LabRegistry {
 		parentStage?: string;
 		goal?: string;
 		logPath?: string;
+		model?: string;
+		provider?: string;
 	}): number {
 		const r = this.db
 			.prepare(
-				`INSERT INTO dispatches (line_id, hypothesis_id, session, stage, parent_stage, goal, status, log_path, started_at)
-         VALUES (?, ?, ?, ?, ?, ?, 'running', ?, ?)`,
+				`INSERT INTO dispatches (line_id, hypothesis_id, session, stage, parent_stage, goal, status, log_path, model, provider, started_at)
+         VALUES (?, ?, ?, ?, ?, ?, 'running', ?, ?, ?, ?)`,
 			)
 			.run(
 				input.lineId ?? null,
@@ -1575,6 +1762,8 @@ export class LabRegistry {
 				input.parentStage ?? null,
 				input.goal ?? null,
 				input.logPath ?? null,
+				input.model ?? null,
+				input.provider ?? null,
 				nowIso(),
 			);
 		this.act("dispatch.start", { lineId: input.lineId }, `${input.stage}: ${(input.goal ?? "").slice(0, 100)}`);
@@ -1583,7 +1772,7 @@ export class LabRegistry {
 
 	updateDispatch(
 		id: number,
-		patch: { status?: string; exitCode?: number | null; pid?: number | null; summary?: string },
+		patch: { status?: string; exitCode?: number | null; pid?: number | null; summary?: string; model?: string; provider?: string },
 	): void {
 		const row = this.db.prepare(`SELECT * FROM dispatches WHERE id = ?`).get(id) as { status: string } | undefined;
 		if (!row) throw new Error(`派发记录不存在: D${id}`);
@@ -1591,13 +1780,15 @@ export class LabRegistry {
 		const terminal = ["completed", "failed", "gate_blocked", "gateway_unreachable", "stale"].includes(status);
 		this.db
 			.prepare(
-				`UPDATE dispatches SET status = ?, exit_code = ?, pid = COALESCE(?, pid), summary = ?, finished_at = ? WHERE id = ?`,
+				`UPDATE dispatches SET status = ?, exit_code = ?, pid = COALESCE(?, pid), summary = ?, model = COALESCE(?, model), provider = COALESCE(?, provider), finished_at = ? WHERE id = ?`,
 			)
 			.run(
 				status,
 				patch.exitCode === undefined ? null : patch.exitCode,
 				patch.pid === undefined ? null : patch.pid,
 				patch.summary ?? null,
+				patch.model === undefined ? null : patch.model,
+				patch.provider === undefined ? null : patch.provider,
 				terminal ? nowIso() : null,
 				id,
 			);
@@ -1621,6 +1812,169 @@ export class LabRegistry {
 		return this.db
 			.prepare(`SELECT * FROM dispatches ${where} ORDER BY id DESC LIMIT ?`)
 			.all(...params) as unknown as DispatchRow[];
+	}
+
+	// ---------- MVP 闸门：controlled 派发前必须有一条通过的 exploratory 雏形 ----------
+
+	hasMvpProbe(hypothesisId: string): boolean {
+		const row = this.db
+			.prepare(
+				`SELECT 1 AS ok FROM runs
+         WHERE hypothesis_id = ? AND tier = 'exploratory' AND status = 'completed' AND verification = 'verified'
+         LIMIT 1`,
+			)
+			.get(hypothesisId) as unknown as { ok: number } | undefined;
+		return Boolean(row);
+	}
+
+	// ---------- 失效边界：把"跑到崩"变成方向层一等信号 ----------
+
+	recordFailureBoundary(input: FailureBoundaryInput): FailureBoundaryRow {
+		const run = this.getRun(input.runKey);
+		if (!run) throw new Error(`run 不存在: ${input.runKey}`);
+		if (!input.condition?.trim()) throw new Error("失效边界必须给出条件（退化/压力设置）");
+		const drop =
+			input.dropRatio ??
+			(input.baseline !== undefined &&
+			input.stressed !== undefined &&
+			Number.isFinite(input.baseline) &&
+			Number.isFinite(input.stressed) &&
+			input.baseline !== 0
+				? (input.baseline - input.stressed) / Math.abs(input.baseline)
+				: undefined);
+		this.db
+			.prepare(
+				`INSERT INTO failure_boundaries (run_key, line_id, hypothesis_id, condition, metric, baseline, stressed, drop_ratio, note, created_at)
+	         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			)
+			.run(
+				input.runKey,
+				input.lineId ?? run.line_id ?? null,
+				input.hypothesisId ?? run.hypothesis_id ?? null,
+				input.condition,
+				input.metric ?? null,
+				input.baseline ?? null,
+				input.stressed ?? null,
+				drop ?? null,
+				input.note ?? null,
+				nowIso(),
+			);
+		const row = this.db
+			.prepare(`SELECT * FROM failure_boundaries ORDER BY id DESC LIMIT 1`)
+			.get() as unknown as FailureBoundaryRow;
+		this.act(
+			"failure.boundary",
+			{ lineId: row.line_id, runKey: input.runKey },
+			`${input.condition}${input.metric ? ` @${input.metric}` : ""}${drop !== undefined ? ` drop=${(drop * 100).toFixed(1)}%` : ""}`,
+		);
+		return row;
+	}
+
+	listFailureBoundaries(filter: { lineId?: string; hypothesisId?: string; runKey?: string; limit?: number } = {}): FailureBoundaryRow[] {
+		const conds: string[] = [];
+		const params: (string | number)[] = [];
+		if (filter.lineId) {
+			conds.push("line_id = ?");
+			params.push(filter.lineId);
+		}
+		if (filter.hypothesisId) {
+			conds.push("hypothesis_id = ?");
+			params.push(filter.hypothesisId);
+		}
+		if (filter.runKey) {
+			conds.push("run_key = ?");
+			params.push(filter.runKey);
+		}
+		const where = conds.length ? `WHERE ${conds.join(" AND ")}` : "";
+		const limit = Math.min(filter.limit ?? 100, 1000);
+		params.push(limit);
+		return this.db
+			.prepare(`SELECT * FROM failure_boundaries ${where} ORDER BY id DESC LIMIT ?`)
+			.all(...params) as unknown as FailureBoundaryRow[];
+	}
+
+	// ---------- 论文侧对账：figure/table 数字锚定 verified run ----------
+
+	registerPaperArtifact(input: PaperArtifactInput): PaperArtifactRow {
+		if (!input.kind || !["figure", "table", "text_claim"].includes(input.kind))
+			throw new Error(`paper artifact kind 非法: ${input.kind}（figure|table|text_claim）`);
+		if (!input.ref?.trim()) throw new Error("paper artifact 必须给出 ref（论文中的位置，如 Fig.3 / Table 2）");
+		if (input.runKey) {
+			const run = this.getRun(input.runKey);
+			if (!run) throw new Error(`run 不存在: ${input.runKey}`);
+			if (run.verification !== "verified")
+				throw new Error(`run ${input.runKey} 复核状态为 ${run.verification ?? "未复核"}，不能锚定论文数字`);
+			if (input.artifactPath) {
+				// 同一路径可能被多次 attach（如 config.json 在快照注解后重写），取最新一行做锚定
+				const art = this.db
+					.prepare(`SELECT checksum FROM artifacts WHERE run_key = ? AND rel_path = ? ORDER BY id DESC LIMIT 1`)
+					.get(input.runKey, input.artifactPath) as unknown as { checksum: string } | undefined;
+				if (!art)
+					throw new Error(`工件 ${input.artifactPath} 未在 run ${input.runKey} 登记，先 attachArtifact 再锚定`);
+				if (!input.sourceSha256) input.sourceSha256 = art.checksum;
+			}
+			if (input.metricName) {
+				const m = this.db
+					.prepare(`SELECT 1 AS ok FROM metrics WHERE run_key = ? AND name = ? AND superseded_by IS NULL LIMIT 1`)
+					.get(input.runKey, input.metricName) as unknown as { ok: number } | undefined;
+				if (!m) throw new Error(`指标 ${input.metricName} 未在 run ${input.runKey} 登记，禁止凭空引用`);
+			}
+		}
+		this.db
+			.prepare(
+				`INSERT INTO paper_artifacts (kind, ref, run_key, artifact_path, metric_name, source_sha256, claim_id, note, created_at)
+	         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			)
+			.run(
+				input.kind,
+				input.ref,
+				input.runKey ?? null,
+				input.artifactPath ?? null,
+				input.metricName ?? null,
+				input.sourceSha256 ?? null,
+				input.claimId ?? null,
+				input.note ?? null,
+				nowIso(),
+			);
+		const row = this.db
+			.prepare(`SELECT * FROM paper_artifacts ORDER BY id DESC LIMIT 1`)
+			.get() as unknown as PaperArtifactRow;
+		this.act("paper.artifact", {}, `${input.kind} ${input.ref}${input.runKey ? ` <- ${input.runKey}` : ""}`);
+		return row;
+	}
+
+	listPaperArtifacts(filter: { runKey?: string; kind?: string; limit?: number } = {}): PaperArtifactRow[] {
+		const conds: string[] = [];
+		const params: (string | number)[] = [];
+		if (filter.runKey) {
+			conds.push("run_key = ?");
+			params.push(filter.runKey);
+		}
+		if (filter.kind) {
+			conds.push("kind = ?");
+			params.push(filter.kind);
+		}
+		const where = conds.length ? `WHERE ${conds.join(" AND ")}` : "";
+		const limit = Math.min(filter.limit ?? 200, 1000);
+		params.push(limit);
+		return this.db
+			.prepare(`SELECT * FROM paper_artifacts ${where} ORDER BY id DESC LIMIT ?`)
+			.all(...params) as unknown as PaperArtifactRow[];
+	}
+
+	markPaperArtifactVerified(id: number, verifiedAt: string): PaperArtifactRow {
+		const row = this.db
+			.prepare(`SELECT * FROM paper_artifacts WHERE id = ?`)
+			.get(id) as unknown as PaperArtifactRow | undefined;
+		if (!row) throw new Error(`paper artifact 不存在: P${id}`);
+		this.db.prepare(`UPDATE paper_artifacts SET verified_at = ? WHERE id = ?`).run(verifiedAt, id);
+		return this.getPaperArtifact(id)!;
+	}
+
+	getPaperArtifact(id: number): PaperArtifactRow | undefined {
+		return this.db.prepare(`SELECT * FROM paper_artifacts WHERE id = ?`).get(id) as unknown as
+			| PaperArtifactRow
+			| undefined;
 	}
 
 	// ---------- workers（router/worker 编排）----------
