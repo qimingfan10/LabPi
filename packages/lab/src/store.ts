@@ -884,10 +884,12 @@ export class LabRegistry {
 		return this.getLine(lineId)!;
 	}
 
-	/** 记录评测复现命令：独立复核据此重跑，执行者不能自证 */
+	/** 记录评测复现命令：独立复核据此重跑，执行者不能自证。probes 是审计漏检率用的
+	 *  故障探针（故意写坏的脚本变体，应产出与参考值不同的结果）；不写则 audit 的
+	 *  漏检率分支按无探针处理 */
 	setRunEvalSpec(
 		runKey: string,
-		spec: { script: string; args?: string[]; tolerance?: number; timeoutSec?: number },
+		spec: { script: string; args?: string[]; tolerance?: number; timeoutSec?: number; probes?: { script: string; args?: string[] }[] },
 	): RunRow {
 		const run = this.getRun(runKey);
 		if (!run) throw new Error(`run 不存在: ${runKey}`);

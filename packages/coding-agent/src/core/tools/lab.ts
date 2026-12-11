@@ -89,6 +89,7 @@ export const LAB_TOOL_NAMES = [
 	"lab_council_verdict",
 	"lab_catalog_register",
 	"lab_catalog_list",
+	"lab_evaluator_register",
 	"lab_job_declare",
 	"lab_job_get",
 	"lab_reconcile_run",
@@ -336,6 +337,14 @@ export function labBeforeToolCheck(
 			block: true,
 			reason:
 				"目录由 router 会话维护（lab_catalog_register）：执行者只引用 catalog_id，不自备仪器与数据。需要新条目时在报告里说明，由 router 登记后再声明作业。",
+		};
+	}
+	// evaluator 注册同属 router：执行者不得自建评测器记录来给自己出审计报告
+	if (toolName === "lab_evaluator_register" && process.env.LAB_ROLE) {
+		return {
+			block: true,
+			reason:
+				"评测器由 router 会话注册（lab_evaluator_register）：执行者引用 evaluator_id，不自建审计对象。需要注册时在报告里说明，由 router 处理。",
 		};
 	}
 	// 派发绑定假设：dispatch --hypothesis 派发的 run 必须挂在该假设下，防止方向与证据脱钩
@@ -1072,6 +1081,18 @@ export function createLabToolDefinitions(cwd: string): LabToolDef[] {
 						description: "Data files the script reads; hashed into the snapshot so later swaps are detectable",
 					}),
 				),
+				probes: Type.Optional(
+					Type.Array(
+						Type.Object({
+							script: Type.String({ description: "Deliberately broken eval-script variant (project-relative path)" }),
+							args: Type.Optional(Type.Array(Type.String())),
+						}),
+						{
+							description:
+								"Fault probes for evaluator auditing: variants that must produce different RESULT_JSON than the reference. Stored in eval_spec so lab_audit_evaluator can report a miss rate.",
+						},
+					),
+				),
 			}),
 			async execute(_id, params) {
 				// 受控分支：controlled run 必须已声明作业；整个执行 + 快照 + 对账流程
@@ -1110,6 +1131,7 @@ export function createLabToolDefinitions(cwd: string): LabToolDef[] {
 							args: params.args ?? [],
 							timeoutSec: params.timeout_sec ?? 1800,
 							tolerance: params.tolerance,
+							probes: params.probes,
 						});
 						// 输入快照：脚本副本 + 数据/环境/git 指纹，供日后回溯与漂移检测
 						let snapshotInfo: { script_hash: string; captured_at: string; path: string } | undefined;
@@ -1171,6 +1193,7 @@ export function createLabToolDefinitions(cwd: string): LabToolDef[] {
 						args: params.args ?? [],
 						timeoutSec: params.timeout_sec ?? 1800,
 						tolerance: params.tolerance,
+						probes: params.probes,
 					});
 					// 输入快照：脚本副本 + 数据/环境/git 指纹，供日后回溯与漂移检测
 					let snapshotInfo: { script_hash: string; captured_at: string; path: string } | undefined;
@@ -1684,6 +1707,35 @@ export function createLabToolDefinitions(cwd: string): LabToolDef[] {
 						evaluatorId: params.evaluator_id,
 					}),
 				);
+			},
+		}),
+		defineTool({
+			name: "lab_evaluator_register",
+			label: "Register evaluator",
+			description:
+				"Register an evaluator record for a line so lab_audit_evaluator has an auditable object (router-session only, any LAB_ROLE is blocked at the gate). An evaluator ties the line's metric(s) to its eval command; executors reference it by evaluator_id and never create audit objects for themselves.",
+			parameters: Type.Object({
+				line_id: Type.String({ description: "Experiment line the evaluator measures" }),
+				metric_names: Type.Optional(
+					Type.Array(Type.String(), { description: "Metric names audited by this evaluator" }),
+				),
+				script_path: Type.Optional(Type.String({ description: "Eval script path backing this evaluator" })),
+				anchor_id: Type.Optional(Type.String({ description: "Anchor id the evaluator is calibrated against" })),
+			}),
+			promptGuidelines: [
+				"router 专属：先 lab_evaluator_register 注册，再用 lab_audit_evaluator 审计；执行者不自建评测器。",
+			],
+			async execute(_id, params) {
+				const row = reg().addEvaluator({
+					lineId: params.line_id,
+					metricNames: params.metric_names,
+					scriptPath: params.script_path,
+					anchorId: params.anchor_id,
+				});
+				return json({
+					...row,
+					_note: "评测器已注册：用 lab_audit_evaluator 以本 id 执行审计；audit 读取该线最新 verified run 的 eval_spec（含 probes）。",
+				});
 			},
 		}),
 		defineTool({

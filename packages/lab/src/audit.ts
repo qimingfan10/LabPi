@@ -137,7 +137,7 @@ export async function auditEvaluator(
 	evaluatorId: string,
 ): Promise<EvaluatorAuditResult> {
 	const ev: EvaluatorRow | undefined = reg.getEvaluator(evaluatorId);
-	if (!ev) throw new Error(`评测器不存在: ${evaluatorId}`);
+	if (!ev) throw new Error(`评测器不存在: ${evaluatorId}（先由 router 会话 lab_evaluator_register 注册，再执行审计）`);
 	if (!ev.line_id) throw new Error(`评测器 ${evaluatorId} 未绑定实验线`);
 	const run = reg
 		.listRuns(ev.line_id)
