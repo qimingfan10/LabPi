@@ -851,6 +851,46 @@ export class LabRegistry {
 		return this.getRun(runKey) as RunRow;
 	}
 
+	/** 任务书修订的发起者确认：把「这份任务书当前内容是发起者本人的决定」写成账本事件。
+	 *  测量之后修订任务书天然可疑（照着答案出题），账本事件让复审能核对确认动作本身，
+	 *  而不是只看文件 mtime 推断作者。sha256 由调用方传入，账本记录内容指纹。 */
+	confirmBrief(input: { path: string; sha256?: string; note?: string }): void {
+		this.act(
+			"brief.confirm",
+			{},
+			`${input.path} sha256=${input.sha256 ?? "未提供"}${input.note ? ` ${input.note}` : ""}`,
+		);
+	}
+
+	/** 自动处置被否决的旧 run：同一线内仍挂 running、且存在 rejected/expired 场次、
+	 *  又不是要保留的 run（approved 的交付 run 或正在修复的 run），统一收为 failed，
+	 *  fail_class=semantic_fail，note 引用裁决场次并声明不作为结果引用。走独立更新
+	 *  而非 updateRun，避免处置动作计入连续失败熔断（被否决是设计判定，非环境故障）。 */
+	disposeSupersededRuns(input: { lineId: string; keepRunKey?: string; note?: string }): string[] {
+		const disposed: string[] = [];
+		for (const run of this.listRuns(input.lineId)) {
+			if (run.status !== "running" || run.run_key === input.keepRunKey) continue;
+			const verdicts = this.listCouncils({ runKey: run.run_key }).map((c) => c.status);
+			if (!verdicts.some((s) => s === "rejected" || s === "expired")) continue;
+			this.db
+				.prepare(`UPDATE runs SET status = ?, fail_class = ?, note = ?, finished_at = ? WHERE run_key = ?`)
+				.run(
+					"failed",
+					"semantic_fail",
+					(input.note ?? "被质证否决后由驱动处置") + `；不作为结果引用`,
+					nowIso(),
+					run.run_key,
+				);
+			this.act(
+				"run.dispose",
+				{ lineId: input.lineId, runKey: run.run_key },
+				`running→failed（${verdicts.filter((s) => s === "rejected" || s === "expired").join("/")} 场次）；不作为结果引用`,
+			);
+			disposed.push(run.run_key);
+		}
+		return disposed;
+	}
+
 	/** 连续失败熔断：同一线累计失败达到阈值即暂停登记，避免在坏环境里继续烧时间 */
 	private noteLineFailure(lineId: string, failClass: FailClass | null): void {
 		const line = this.getLine(lineId);

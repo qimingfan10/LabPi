@@ -205,6 +205,37 @@ describe("council ledger", () => {
 		rmSync(dir, { recursive: true, force: true });
 	});
 
+	test("disposeSupersededRuns fails rejected running runs, keeps the delivered run, and records confirmations", () => {
+		const { reg, dir } = freshRegistry();
+		reg.createLine("disp");
+		const rejectedRun = reg.registerRun({ lineId: "disp" });
+		const deliveredRun = reg.registerRun({ lineId: "disp" });
+		const pendingRun = reg.registerRun({ lineId: "disp" });
+
+		const c = reg.openCouncil({ runKey: rejectedRun.run_key, lineId: "disp", topic: "旧场" });
+		adjudicate(reg, c.id, "rejected", "证据不足，修复后新开");
+
+		const disposed = reg.disposeSupersededRuns({ lineId: "disp", keepRunKey: deliveredRun.run_key });
+		expect(disposed).toEqual([rejectedRun.run_key]);
+		const rejected = reg.getRun(rejectedRun.run_key)!;
+		expect(rejected.status).toBe("failed");
+		expect(rejected.fail_class).toBe("semantic_fail");
+		expect(rejected.note).toContain("不作为结果引用");
+		// 交付 run 与无裁决的 run 不动；处置不计入连续失败熔断
+		expect(reg.getRun(deliveredRun.run_key)?.status).toBe("running");
+		expect(reg.getRun(pendingRun.run_key)?.status).toBe("running");
+		expect(reg.getLine("disp")?.consecutive_failures).toBe(0);
+		expect(reg.listActivity({ action: "run.dispose" })).toHaveLength(1);
+
+		reg.confirmBrief({ path: "briefs/bal-b.md", sha256: "a".repeat(64), note: "发起者确认修订" });
+		const confirm = reg.listActivity({ action: "brief.confirm" })[0];
+		expect(confirm.detail).toContain("briefs/bal-b.md");
+		expect(confirm.detail).toContain("发起者确认修订");
+
+		reg.close();
+		rmSync(dir, { recursive: true, force: true });
+	});
+
 	test("blocking: approved is refused for the whole session; a fresh council after the fix can approve", () => {
 		const { reg, dir } = freshRegistry();
 		reg.createLine("block");

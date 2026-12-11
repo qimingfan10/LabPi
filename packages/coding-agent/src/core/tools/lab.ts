@@ -31,6 +31,7 @@ import {
 	renderTranscript,
 	runPythonScript,
 	runReconciliations,
+	sha256File,
 	spawnLabWorker,
 	validatePoolRows,
 	verifyRun,
@@ -90,6 +91,7 @@ export const LAB_TOOL_NAMES = [
 	"lab_catalog_register",
 	"lab_catalog_list",
 	"lab_evaluator_register",
+	"lab_confirm_brief",
 	"lab_job_declare",
 	"lab_job_get",
 	"lab_reconcile_run",
@@ -345,6 +347,14 @@ export function labBeforeToolCheck(
 			block: true,
 			reason:
 				"评测器由 router 会话注册（lab_evaluator_register）：执行者引用 evaluator_id，不自建审计对象。需要注册时在报告里说明，由 router 处理。",
+		};
+	}
+	// 任务书确认属发起者动作，由 router 会话代为落账；执行者不得给自己的任务书补签字
+	if (toolName === "lab_confirm_brief" && process.env.LAB_ROLE) {
+		return {
+			block: true,
+			reason:
+				"任务书确认是发起者动作（lab_confirm_brief）：执行者不得确认自己的任务书。需要确认时由发起者答复、router 会话落账。",
 		};
 	}
 	// 派发绑定假设：dispatch --hypothesis 派发的 run 必须挂在该假设下，防止方向与证据脱钩
@@ -1707,6 +1717,32 @@ export function createLabToolDefinitions(cwd: string): LabToolDef[] {
 						evaluatorId: params.evaluator_id,
 					}),
 				);
+			},
+		}),
+		defineTool({
+			name: "lab_confirm_brief",
+			label: "Confirm brief revision",
+			description:
+				"Record the initiator's confirmation that the current brief content is their own decision (router-session only; any LAB_ROLE is blocked). Writes a brief.confirm ledger event with the content sha256, so a later council can verify the confirmation action itself instead of inferring authorship from file mtime. Use after the initiator explicitly approves a revised brief.",
+			parameters: Type.Object({
+				brief_path: Type.String({ description: "Brief file path relative to project root" }),
+				note: Type.Optional(Type.String({ description: "What the initiator confirmed, in their words" })),
+			}),
+			promptGuidelines: [
+				"只在发起者明确答复确认后调用；执行者不得给自己的任务书补签字。",
+			],
+			async execute(_id, params) {
+				const abs = resolve(cwd, params.brief_path);
+				if (!existsSync(abs)) return text(`Error: 任务书不存在: ${params.brief_path}`);
+				const digest = sha256File(abs);
+				reg().confirmBrief({ path: params.brief_path, sha256: digest, note: params.note });
+				return json({
+					ok: true,
+					brief_path: params.brief_path,
+					sha256: digest,
+					note: params.note ?? null,
+					confirmed_at: new Date().toISOString(),
+				});
 			},
 		}),
 		defineTool({
